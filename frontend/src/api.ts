@@ -1,0 +1,56 @@
+import type { Project, ProviderSettings, ContentType, ThumbnailConcept } from './types'
+
+const API_BASE = '/api'
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { error?: string }
+    throw new Error(body.error || `Request failed (${response.status})`)
+  }
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+
+export const api = {
+  health: () => request<{ ok: boolean }>('/health'),
+  settings: () => request<ProviderSettings>('/settings'),
+  uploadBookSeries: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const response = await fetch(`${API_BASE}/book-series`, { method: 'POST', body: form })
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: string }
+      throw new Error(body.error || `Upload failed (${response.status})`)
+    }
+    return response.json() as Promise<Project>
+  },
+  createSeriesEpisodes: (id: string) =>
+    request<{ series: Project; projects: Project[] }>(`/projects/${id}/series/episodes`, { method: 'POST' }),
+  listProjects: () => request<Project[]>('/projects'),
+  createProject: (name: string, contentType: ContentType) =>
+    request<Project>('/projects', { method: 'POST', body: JSON.stringify({ name, contentType }) }),
+  getProject: (id: string) => request<Project>(`/projects/${id}`),
+  updateProject: (project: Project) =>
+    request<Project>(`/projects/${project.id}`, { method: 'PUT', body: JSON.stringify(project) }),
+  duplicateProject: (id: string) => request<Project>(`/projects/${id}/duplicate`, { method: 'POST' }),
+  deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: 'DELETE' }),
+  generatePackage: (id: string) => request<Project>(`/projects/${id}/package/generate`, { method: 'POST' }),
+  regeneratePackageSection: (id: string, section: string) =>
+    request<Project>(`/projects/${id}/package/generate/${section}`, { method: 'POST' }),
+  generateConcepts: (id: string) => request<Project>(`/projects/${id}/concepts/generate`, { method: 'POST' }),
+  generateImage: (id: string, conceptId: string, refinement?: string) =>
+    request<{ project: Project; version: Project['versions'][number] }>(`/projects/${id}/images/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ conceptId, refinement }),
+    }),
+  selectThumbnailVersion: (id: string, versionId: string) =>
+    request<Project>(`/projects/${id}/versions/${versionId}/select`, { method: 'POST' }),
+  deleteThumbnailVersion: (id: string, versionId: string) =>
+    request<Project>(`/projects/${id}/versions/${versionId}`, { method: 'DELETE' }),
+}
+
+export type ConceptWithIndex = ThumbnailConcept & { index: number }

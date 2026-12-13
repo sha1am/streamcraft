@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: streamcraft
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    disk:
+      name: streamcraft-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: STREAMCRAFT_DATABASE_PATH
+        value: /var/data/streamcraft.sqlite3
+      - key: STREAMCRAFT_ASSET_DIRECTORY
+        value: /var/data/assets
+      - key: STREAMCRAFT_BOOK_DIRECTORY
+        value: /var/data/books
+      - key: STREAMCRAFT_REQUIRE_AUTH
+        value: "true"
+      - key: STREAMCRAFT_AUTH_USERNAME
+        sync: false
+      - key: STREAMCRAFT_AUTH_PASSWORD
+        sync: false

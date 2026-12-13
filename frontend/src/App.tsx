@@ -1,0 +1,882 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CircleHelp,
+  Clapperboard,
+  Copy,
+  Download,
+  FileText,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Layers3,
+  LoaderCircle,
+  MessageSquareText,
+  Pencil,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { api } from './api'
+import type { BookEpisodePlan, Brief, ContentType, Project, ProviderSettings, ThumbnailVersion, WorkspaceSection } from './types'
+
+type MainView = 'dashboard' | 'projects' | 'settings'
+type SaveStatus = 'saved' | 'saving' | 'error'
+
+const workflow: { id: WorkspaceSection; label: string; icon: typeof FileText }[] = [
+  { id: 'brief', label: 'Brief', icon: FileText },
+  { id: 'content', label: 'Content', icon: MessageSquareText },
+  { id: 'thumbnail', label: 'Thumbnail studio', icon: ImageIcon },
+  { id: 'export', label: 'Export', icon: ArrowDownToLine },
+]
+
+function relativeTime(timestamp: number) {
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - timestamp)
+  if (seconds < 60) return 'Just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`
+  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(timestamp * 1000))
+}
+
+function ContentTypeIcon({ type, size = 16 }: { type: ContentType; size?: number }) {
+  if (type === 'Livestream') return <Radio size={size} strokeWidth={1.8} />
+  if (type === 'Video') return <Film size={size} strokeWidth={1.8} />
+  if (type === 'Book Series') return <BookOpen size={size} strokeWidth={1.8} />
+  return <Clapperboard size={size} strokeWidth={1.8} />
+}
+
+function ProjectMark({ type }: { type: ContentType }) {
+  return <span className="project-mark"><ContentTypeIcon type={type} /></span>
+}
+
+function App() {
+  const [projects, setProjects] = useState<Project[]>([])
+  const [activeProject, setActiveProject] = useState<Project | null>(null)
+  const [view, setView] = useState<MainView>('dashboard')
+  const [section, setSection] = useState<WorkspaceSection>('brief')
+  const [settings, setSettings] = useState<ProviderSettings | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [showCreate, setShowCreate] = useState(false)
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
+  const [notice, setNotice] = useState<{ message: string; kind: 'error' | 'success' | 'info' } | null>(null)
+  const [busy, setBusy] = useState('')
+  const [search, setSearch] = useState('')
+  const savedFingerprint = useRef('')
+  const activeRef = useRef<Project | null>(null)
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => { activeRef.current = activeProject }, [activeProject])
+
+  const load = useCallback(async () => {
+    try {
+      const [loadedProjects, loadedSettings] = await Promise.all([api.listProjects(), api.settings()])
+      setProjects(loadedProjects)
+      setSettings(loadedSettings)
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not connect to the Streamcraft API.', kind: 'error' })
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let connected = true
+    async function initialize() {
+      try {
+        const [loadedProjects, loadedSettings] = await Promise.all([api.listProjects(), api.settings()])
+        if (!connected) return
+        setProjects(loadedProjects)
+        setSettings(loadedSettings)
+      } catch (error) {
+        if (connected) setNotice({ message: error instanceof Error ? error.message : 'Could not connect to the Streamcraft API.', kind: 'error' })
+      } finally {
+        if (connected) setLoading(false)
+      }
+    }
+    void initialize()
+    return () => { connected = false }
+  }, [])
+
+  useEffect(() => {
+    if (!activeProject) return
+    const snapshot = activeProject
+    const fingerprint = JSON.stringify(snapshot)
+    if (fingerprint === savedFingerprint.current) return
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    setSaveStatus('saving')
+    saveTimer.current = setTimeout(() => {
+      void api.updateProject(snapshot).then((saved) => {
+        savedFingerprint.current = JSON.stringify(saved)
+        setSaveStatus('saved')
+        setProjects((items) => sortProjects(items.map((item) => item.id === saved.id ? saved : item)))
+        if (activeRef.current?.id === saved.id && JSON.stringify(activeRef.current) === fingerprint) {
+          setActiveProject(saved)
+        }
+      }).catch((error: unknown) => {
+        setSaveStatus('error')
+        setNotice({ message: error instanceof Error ? error.message : 'Autosave failed. Your edits are still on this screen.', kind: 'error' })
+      })
+    }, 650)
+    return () => { if (saveTimer.current) clearTimeout(saveTimer.current) }
+  }, [activeProject])
+
+  function openProject(project: Project, nextSection: WorkspaceSection = 'brief') {
+    if (activeProject?.id === project.id) {
+      setSection(nextSection)
+      setView('dashboard')
+      return
+    }
+    if (activeProject && activeProject.id !== project.id && JSON.stringify(activeProject) !== savedFingerprint.current) {
+      flushProject(activeProject)
+    }
+    savedFingerprint.current = JSON.stringify(project)
+    setActiveProject(project)
+    setSection(nextSection)
+    setSaveStatus('saved')
+    setView('dashboard')
+    setNotice(null)
+  }
+
+  function flushProject(project: Project) {
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    void api.updateProject(project).then((saved) => {
+      setProjects((items) => sortProjects(items.map((item) => item.id === saved.id ? saved : item)))
+      setSaveStatus('saved')
+    }).catch((error: unknown) => {
+      setSaveStatus('error')
+      setNotice({ message: error instanceof Error ? error.message : 'Save failed while leaving the project. Reopen it and retry.', kind: 'error' })
+    })
+  }
+
+  function leaveProject(nextView: MainView) {
+    if (activeProject && JSON.stringify(activeProject) !== savedFingerprint.current) flushProject(activeProject)
+    savedFingerprint.current = ''
+    setActiveProject(null)
+    setView(nextView)
+  }
+
+  async function createProject(name: string, type: ContentType) {
+    setBusy('create')
+    try {
+      const project = await api.createProject(name, type)
+      setProjects((items) => sortProjects([project, ...items]))
+      setShowCreate(false)
+      openProject(project, 'brief')
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not create the project.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function uploadBook(file: File) {
+    setBusy('upload')
+    setNotice(null)
+    try {
+      const project = await api.uploadBookSeries(file)
+      setProjects((items) => sortProjects([project, ...items]))
+      setShowCreate(false)
+      openProject(project)
+      setNotice({ message: `${project.bookSeries?.episodes.length ?? 0} episode outlines detected. Review and edit them before creating livestream projects.`, kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not process that book.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function createBookEpisodes() {
+    if (!activeProject?.bookSeries) return
+    setBusy('episodes')
+    setNotice(null)
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    try {
+      const saved = await api.updateProject(activeProject)
+      savedFingerprint.current = JSON.stringify(saved)
+      setActiveProject(saved)
+      setProjects((items) => sortProjects(items.map((item) => item.id === saved.id ? saved : item)))
+      const result = await api.createSeriesEpisodes(saved.id)
+      savedFingerprint.current = JSON.stringify(result.series)
+      setActiveProject(result.series)
+      setProjects((items) => sortProjects([...result.projects, ...items.filter((item) => item.id !== result.series.id), result.series]))
+      setSaveStatus('saved')
+      setNotice({ message: `Created ${result.projects.length} livestream ${result.projects.length === 1 ? 'project' : 'projects'} with editable local title, description, and thumbnail direction starters.`, kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not create those episode projects.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  function updateProject(nextProject: Project) {
+    setActiveProject(nextProject)
+    setProjects((items) => sortProjects(items.map((item) => item.id === nextProject.id ? nextProject : item)))
+  }
+
+  async function runProjectAction(action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) {
+    if (!activeProject) return
+    setBusy(label)
+    setNotice(null)
+    try {
+      const project = action === 'package'
+        ? await api.generatePackage(activeProject.id)
+        : action === 'concepts'
+          ? await api.generateConcepts(activeProject.id)
+          : await api.regeneratePackageSection(activeProject.id, action)
+      savedFingerprint.current = JSON.stringify(project)
+      setActiveProject(project)
+      setProjects((items) => sortProjects(items.map((item) => item.id === project.id ? project : item)))
+      setSaveStatus('saved')
+      setNotice({
+        message: action === 'concepts' ? 'Three local concept directions added. These are creative starters, not AI-generated images.' : 'Local development suggestions are ready to edit.',
+        kind: 'info',
+      })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'That action could not be completed.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function generateImage(conceptId: string, refinement: string) {
+    if (!activeProject) return
+    setBusy('image')
+    setNotice(null)
+    try {
+      const result = await api.generateImage(activeProject.id, conceptId, refinement)
+      savedFingerprint.current = JSON.stringify(result.project)
+      setActiveProject(result.project)
+      setProjects((items) => sortProjects(items.map((item) => item.id === result.project.id ? result.project : item)))
+      setSaveStatus('saved')
+      setNotice({ message: 'A new image version is ready. Choose it as final when you are happy with it.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Image generation is unavailable.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function selectThumbnailVersion(versionId: string) {
+    if (!activeProject) return
+    setBusy('select-version')
+    try {
+      const project = await api.selectThumbnailVersion(activeProject.id, versionId)
+      savedFingerprint.current = JSON.stringify(project)
+      setActiveProject(project)
+      setProjects((items) => sortProjects(items.map((item) => item.id === project.id ? project : item)))
+      setSaveStatus('saved')
+      setNotice({ message: 'Final thumbnail updated.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not select that thumbnail version.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function deleteThumbnailVersion(versionId: string) {
+    if (!activeProject) return
+    if (!window.confirm('Delete this thumbnail version? This cannot be undone.')) return
+    setBusy('delete-version')
+    try {
+      const project = await api.deleteThumbnailVersion(activeProject.id, versionId)
+      savedFingerprint.current = JSON.stringify(project)
+      setActiveProject(project)
+      setProjects((items) => sortProjects(items.map((item) => item.id === project.id ? project : item)))
+      setSaveStatus('saved')
+      setNotice({ message: 'Thumbnail version deleted.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not delete that thumbnail version.', kind: 'error' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function renameProject(project: Project) {
+    const nextName = window.prompt('Rename project', project.name)?.trim()
+    if (!nextName || nextName === project.name) return
+    const renamed = nextName.slice(0, 140)
+    const updated = { ...project, name: renamed, ...(project.bookSeries ? { bookSeries: { ...project.bookSeries, title: renamed } } : {}) }
+    try {
+      const saved = await api.updateProject(updated)
+      setProjects((items) => sortProjects(items.map((item) => item.id === saved.id ? saved : item)))
+      if (activeProject?.id === saved.id) {
+        savedFingerprint.current = JSON.stringify(saved)
+        setActiveProject(saved)
+      }
+      setNotice({ message: 'Project renamed.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Rename failed.', kind: 'error' })
+    }
+  }
+
+  async function duplicateProject(project: Project) {
+    try {
+      const copy = await api.duplicateProject(project.id)
+      setProjects((items) => sortProjects([copy, ...items]))
+      setNotice({ message: 'Project duplicated. Its brief and copy were carried over.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not duplicate the project.', kind: 'error' })
+    }
+  }
+
+  async function deleteProject(project: Project) {
+    const warning = project.bookSeries
+      ? `Delete “${project.name}” and its ${project.bookSeries.episodes.filter((episode) => episode.projectId).length} episode projects and uploaded book file?`
+      : `Delete “${project.name}”? This also removes its saved brief and concepts.`
+    if (!window.confirm(warning)) return
+    try {
+      await api.deleteProject(project.id)
+      setProjects((items) => {
+        let next = items.filter((item) => item.id !== project.id && !(project.bookSeries && item.seriesParentId === project.id))
+        if (project.seriesParentId) {
+          next = next.map((item) => item.id === project.seriesParentId && item.bookSeries ? {
+            ...item,
+            bookSeries: { ...item.bookSeries, episodes: item.bookSeries.episodes.map((episode) => episode.projectId === project.id ? { ...episode, projectId: null, selected: true } : episode) },
+          } : item)
+        }
+        return sortProjects(next)
+      })
+      if (activeProject?.id === project.id) { setActiveProject(null); savedFingerprint.current = '' }
+      setNotice({ message: 'Project deleted.', kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not delete the project.', kind: 'error' })
+    }
+  }
+
+  async function downloadBundle(project: Project) {
+    const contents = JSON.stringify({ exportedAt: new Date().toISOString(), project }, null, 2)
+    const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${slug(project.name)}-streamcraft.json`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    setNotice({ message: 'Project bundle downloaded.', kind: 'success' })
+  }
+
+  async function downloadThumbnail(version: ThumbnailVersion, mimeType: 'image/png' | 'image/jpeg') {
+    try {
+      const response = await fetch(version.imageUrlOrStorageKey)
+      if (!response.ok) throw new Error('The saved thumbnail file could not be loaded.')
+      const imageBlob = await response.blob()
+      const imageUrl = URL.createObjectURL(imageBlob)
+      const image = new Image()
+      image.src = imageUrl
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve()
+        image.onerror = () => reject(new Error('The saved thumbnail file is not a readable image.'))
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = 1280
+      canvas.height = 720
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('This browser cannot convert the thumbnail to an export file.')
+      const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight)
+      const width = image.naturalWidth * scale
+      const height = image.naturalHeight * scale
+      context.fillStyle = '#10120e'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height)
+      URL.revokeObjectURL(imageUrl)
+      const exported = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('The browser could not create the export file.')), mimeType, .94)
+      })
+      const downloadUrl = URL.createObjectURL(exported)
+      const anchor = document.createElement('a')
+      anchor.href = downloadUrl
+      anchor.download = `${slug(version.id)}-thumbnail.${mimeType === 'image/png' ? 'png' : 'jpg'}`
+      anchor.click()
+      URL.revokeObjectURL(downloadUrl)
+      setNotice({ message: `Thumbnail exported at 1280 × 720 as ${mimeType === 'image/png' ? 'PNG' : 'JPEG'}.`, kind: 'success' })
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : 'Could not export the thumbnail.', kind: 'error' })
+    }
+  }
+
+  async function copyText(text: string, label = 'Text') {
+    if (!text.trim()) {
+      setNotice({ message: `Add ${label.toLowerCase()} before copying it.`, kind: 'info' })
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      setNotice({ message: `${label} copied to clipboard.`, kind: 'success' })
+    } catch {
+      setNotice({ message: 'Clipboard access is unavailable in this browser.', kind: 'error' })
+    }
+  }
+
+  const filteredProjects = projects.filter((project) => {
+    const term = search.trim().toLowerCase()
+    return !term || `${project.name} ${project.contentType}`.toLowerCase().includes(term)
+  })
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <button className="brand-lockup" onClick={() => { setView('dashboard'); setActiveProject(null) }} aria-label="Streamcraft dashboard">
+          <span className="brand-mark"><Clapperboard size={18} strokeWidth={1.9} /></span>
+          <span className="brand-name">streamcraft<span className="brand-period">.</span></span>
+        </button>
+        <div className="side-label">WORKSPACE</div>
+        <nav className="primary-nav" aria-label="Main navigation">
+          <button className={`nav-button ${view === 'dashboard' && !activeProject ? 'active' : ''}`} onClick={() => leaveProject('dashboard')}>
+            <Layers3 size={17} /> <span>Overview</span>
+          </button>
+          <button className={`nav-button ${view === 'projects' ? 'active' : ''}`} onClick={() => leaveProject('projects')}>
+            <FolderOpen size={17} /> <span>Projects</span><span className="nav-count">{projects.length || ''}</span>
+          </button>
+        </nav>
+        <div className="sidebar-project-head"><span className="side-label">RECENT PROJECTS</span><button className="icon-button mini" onClick={() => setShowCreate(true)} aria-label="Create a project"><Plus size={15} /></button></div>
+        <div className="sidebar-project-list">
+          {projects.slice(0, 6).map((project) => (
+            <button key={project.id} className={`sidebar-project ${activeProject?.id === project.id ? 'selected' : ''}`} onClick={() => openProject(project)}>
+              <ProjectMark type={project.contentType} /><span className="sidebar-project-name">{project.name || 'Untitled project'}</span>
+            </button>
+          ))}
+          {projects.length === 0 && <p className="sidebar-empty">Your projects will live here.</p>}
+        </div>
+        <div className="sidebar-bottom">
+          <div className="provider-mini"><span className={`provider-dot ${settings?.imageProviderConfigured ? 'ready' : ''}`} /><div><b>Image provider</b><span>{settings?.imageProviderConfigured ? 'Connected' : 'Setup needed'}</span></div><ChevronRight size={15} /></div>
+          <button className={`nav-button settings-nav ${view === 'settings' ? 'active' : ''}`} onClick={() => leaveProject('settings')}>
+            <Settings2 size={17} /><span>Settings</span>
+          </button>
+          <div className="sidebar-footnote">A quieter way to make<br />something worth watching.</div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        {notice && <div className={`notice notice-${notice.kind}`} role="status"><span>{notice.message}</span><button className="notice-close" onClick={() => setNotice(null)} aria-label="Dismiss message"><X size={15} /></button></div>}
+        {loading ? <LoadingDashboard /> : activeProject ? (
+          <ProjectWorkspace
+            project={activeProject}
+            section={section}
+            saveStatus={saveStatus}
+            busy={busy}
+            settings={settings}
+            onSection={setSection}
+            onBack={() => leaveProject('dashboard')}
+            onRename={() => void renameProject(activeProject)}
+            onUpdate={updateProject}
+            onAction={runProjectAction}
+            onGenerateImage={generateImage}
+            onSelectVersion={selectThumbnailVersion}
+            onDeleteVersion={deleteThumbnailVersion}
+            onCopy={copyText}
+            onExport={() => void downloadBundle(activeProject)}
+            onDownloadThumbnail={downloadThumbnail}
+            onSettings={() => leaveProject('settings')}
+            allProjects={projects}
+            onCreateEpisodes={createBookEpisodes}
+            onOpenEpisode={openProject}
+          />
+        ) : view === 'settings' ? (
+          <SettingsPage settings={settings} onRefresh={() => { setLoading(true); void load() }} busy={loading} />
+        ) : view === 'projects' ? (
+          <ProjectsPage
+            projects={filteredProjects}
+            search={search}
+            onSearch={setSearch}
+            onCreate={() => setShowCreate(true)}
+            onOpen={openProject}
+            onRename={(project) => void renameProject(project)}
+            onDuplicate={(project) => void duplicateProject(project)}
+            onDelete={(project) => void deleteProject(project)}
+          />
+        ) : (
+          <Dashboard
+            projects={projects}
+            onCreate={() => setShowCreate(true)}
+            onOpen={openProject}
+            onProjects={() => setView('projects')}
+            onRename={(project) => void renameProject(project)}
+            onDuplicate={(project) => void duplicateProject(project)}
+            onDelete={(project) => void deleteProject(project)}
+          />
+        )}
+      </main>
+      {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type) => void createProject(name, type)} onUploadBook={(file) => void uploadBook(file)} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
+    </div>
+  )
+}
+
+function sortProjects(items: Project[]) { return [...items].sort((a, b) => b.updatedAt - a.updatedAt) }
+function slug(value: string) { return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project' }
+
+function LoadingDashboard() {
+  return <div className="loading-state"><span className="loading-orb"><LoaderCircle size={22} className="spin" /></span><span>Opening your studio…</span></div>
+}
+
+function Dashboard({
+  projects, onCreate, onOpen, onProjects, onRename, onDuplicate, onDelete,
+}: {
+  projects: Project[]
+  onCreate: () => void
+  onOpen: (project: Project) => void
+  onProjects: () => void
+  onRename: (project: Project) => void
+  onDuplicate: (project: Project) => void
+  onDelete: (project: Project) => void
+}) {
+  const recent = projects.slice(0, 4)
+  return (
+    <div className="page dashboard-page">
+      <div className="page-topline"><span className="eyebrow">YOUR CREATOR WORKSPACE</span><span className="topline-dot" /> <span className="topline-status">Local studio</span></div>
+      <section className="dashboard-hero">
+        <div className="hero-copy">
+          <div className="eyebrow accent-eyebrow">IDEA → STORY → THUMBNAIL</div>
+          <h1>Make the next<br />one <em>worth clicking.</em></h1>
+          <p>A focused place to shape your next video, find its strongest visual idea, and get everything ready to publish.</p>
+          <div className="hero-actions"><button className="button button-primary" onClick={onCreate}><Plus size={17} /> Start a project <ArrowRight size={16} /></button><span className="quiet-note">A topic is enough to begin.</span></div>
+        </div>
+        <div className="hero-art-wrap">
+          <div className="art-window-label"><span>STUDIO NOTE 001</span><span>16:9 / FRAME STUDY</span></div>
+          <div className="art-canvas art-style-0 hero-canvas">
+            <div className="art-overline">THE FIRST FRAME</div>
+            <div className="art-scene-grid" />
+            <div className="art-sphere" />
+            <div className="art-object"><div className="object-screen"><span className="object-screen-dot" /><span className="object-screen-line" /></div><div className="object-rim" /></div>
+            <div className="art-copy-block"><span>FIND THE</span><b>ANGLE.</b></div>
+            <div className="art-corner">SC / 01</div>
+          </div>
+          <div className="art-caption"><span className="art-caption-mark" /> A direction sketch · no generated image</div>
+        </div>
+      </section>
+      <section className="process-strip" aria-label="Creative process">
+        <span className="process-heading">ONE IDEA, FOUR MOVES</span>
+        <div className="process-step"><span>01</span><b>Brief</b></div><ArrowRight size={15} className="process-arrow" />
+        <div className="process-step"><span>02</span><b>Package</b></div><ArrowRight size={15} className="process-arrow" />
+        <div className="process-step"><span>03</span><b>Thumbnail</b></div><ArrowRight size={15} className="process-arrow" />
+        <div className="process-step"><span>04</span><b>Export</b></div>
+      </section>
+      <section className="recent-section">
+        <div className="section-heading-row"><div><div className="eyebrow">IN PROGRESS</div><h2>Recent projects</h2></div>{projects.length > 0 && <button className="text-button" onClick={onProjects}>View all <ArrowRight size={15} /></button>}</div>
+        {recent.length ? <ProjectList projects={recent} onOpen={onOpen} onRename={onRename} onDuplicate={onDuplicate} onDelete={onDelete} /> : (
+          <div className="empty-projects"><div className="empty-project-icon"><FolderOpen size={20} /></div><div><b>Your canvas is clear.</b><p>Start with a topic. You can fill in the rest as you go.</p></div><button className="text-button empty-action" onClick={onCreate}>Create your first project <ArrowRight size={15} /></button></div>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function ProjectsPage({ projects, search, onSearch, onCreate, onOpen, onRename, onDuplicate, onDelete }: {
+  projects: Project[]; search: string; onSearch: (value: string) => void; onCreate: () => void; onOpen: (project: Project) => void
+  onRename: (project: Project) => void; onDuplicate: (project: Project) => void; onDelete: (project: Project) => void
+}) {
+  return (
+    <div className="page projects-page">
+      <div className="page-topline"><span className="eyebrow">WORKSPACE / PROJECTS</span></div>
+      <div className="projects-page-heading"><div><h1>Projects</h1><p>Every idea, brief, and visual direction in one place.</p></div><button className="button button-primary" onClick={onCreate}><Plus size={17} /> New project</button></div>
+      <div className="project-toolbar"><label className="search-box"><Search size={16} /><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search projects" /></label><span className="result-count">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span></div>
+      {projects.length ? <ProjectList projects={projects} onOpen={onOpen} onRename={onRename} onDuplicate={onDuplicate} onDelete={onDelete} /> : (
+        <div className="projects-empty"><span className="empty-project-icon"><FolderOpen size={20} /></span><h2>No projects found</h2><p>{search ? 'Try another search.' : 'Start with a topic or a stream idea.'}</p>{!search && <button className="button button-secondary" onClick={onCreate}><Plus size={16} /> Create a project</button>}</div>
+      )}
+    </div>
+  )
+}
+
+function ProjectList({ projects, onOpen, onRename, onDuplicate, onDelete }: {
+  projects: Project[]; onOpen: (project: Project) => void; onRename: (project: Project) => void; onDuplicate: (project: Project) => void; onDelete: (project: Project) => void
+}) {
+  return <div className="project-list">
+    {projects.map((project) => (
+      <div className="project-row" key={project.id}>
+        <button className="project-row-main" onClick={() => onOpen(project)}>
+          <ProjectMark type={project.contentType} />
+          <span className="project-row-title"><b>{project.name}</b><small>{project.contentType} <span>·</span> Updated {relativeTime(project.updatedAt)}</small></span>
+          <span className="project-row-status">{project.bookSeries ? <><span className="status-dot ready" /> {project.bookSeries.episodes.length} episodes · {project.bookSeries.episodes.filter((episode) => episode.projectId).length} created</> : project.versions.length > 0 ? <><span className="status-dot ready" /> Thumbnail ready</> : <><span className="status-dot" /> Brief in progress</>}</span>
+          <ChevronRight size={17} className="row-chevron" />
+        </button>
+        <div className="row-actions">
+          <button className="icon-button" onClick={() => onRename(project)} aria-label={`Rename ${project.name}`} title="Rename"><Pencil size={15} /></button>
+          <button className="icon-button" onClick={() => onDuplicate(project)} aria-label={`Duplicate ${project.name}`} title="Duplicate"><Copy size={15} /></button>
+          <button className="icon-button danger-icon" onClick={() => onDelete(project)} aria-label={`Delete ${project.name}`} title="Delete"><Trash2 size={15} /></button>
+        </div>
+      </div>
+    ))}
+  </div>
+}
+
+function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }: { onClose: () => void; onCreate: (name: string, type: ContentType) => void; onUploadBook: (file: File) => void; busy: boolean; uploading: boolean }) {
+  const [name, setName] = useState('')
+  const [type, setType] = useState<ContentType>('Livestream')
+  const [mode, setMode] = useState<'project' | 'book'>('project')
+  const [file, setFile] = useState<File | null>(null)
+  const [error, setError] = useState('')
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!name.trim()) { setError('Give the project a topic or working title.'); return }
+    if (name.trim().length > 140) { setError('Keep the working title under 140 characters.'); return }
+    onCreate(name.trim(), type)
+  }
+  function submitBook(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!file) { setError('Choose a PDF or EPUB file first.'); return }
+    if (file.size > 30 * 1024 * 1024) { setError('Choose a book file that is 30 MB or smaller.'); return }
+    onUploadBook(file)
+  }
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-title">
+        <div className="modal-top"><span className="modal-icon"><Plus size={19} /></span><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={17} /></button></div>
+        <div className="eyebrow">A NEW CREATIVE BRIEF</div><h2 id="create-title">{mode === 'project' ? 'Start with the idea.' : 'Build a reading series.'}</h2><p className="modal-intro">{mode === 'project' ? 'A topic is all you need. Everything else can take shape as you work.' : 'Upload a book and Streamcraft will map an intro episode and the chapters it can detect.'}</p>
+        <div className="create-mode-switch"><button className={mode === 'project' ? 'active' : ''} onClick={() => { setMode('project'); setError('') }} type="button">New project</button><button className={mode === 'book' ? 'active' : ''} onClick={() => { setMode('book'); setError('') }} type="button">Book series</button></div>
+        {mode === 'project' ? <form onSubmit={submit}>
+          <label className="field-label" htmlFor="project-topic">Working title or topic <span>Required</span></label>
+          <input id="project-topic" className="text-input" autoFocus placeholder="e.g. A week with the new camera" maxLength={140} value={name} onChange={(event) => { setName(event.target.value); setError('') }} />
+          <label className="field-label type-field-label">This is for a</label>
+          <div className="type-picker">
+            {(['Livestream', 'Video', 'Other'] as ContentType[]).map((item) => {
+              return <button type="button" key={item} className={`type-choice ${type === item ? 'selected' : ''}`} onClick={() => setType(item)}><ContentTypeIcon type={item} size={17} /><span>{item}</span>{type === item && <Check size={14} />}</button>
+            })}
+          </div>
+          {error && <div className="field-error">{error}</div>}
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />} Create project <ArrowRight size={15} /></button></div>
+        </form> : <form onSubmit={submitBook}>
+          <label className="field-label" htmlFor="book-upload">Book file <span>PDF or EPUB · up to 30 MB</span></label>
+          <label className={`book-upload-drop ${file ? 'has-file' : ''}`} htmlFor="book-upload">
+            <span className="book-upload-icon"><BookOpen size={20} /></span>
+            <b>{file?.name || 'Choose a book file'}</b>
+            <small>{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · ready to process` : 'Text based PDFs and EPUBs work best'}</small>
+            <input id="book-upload" type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError('') }} />
+          </label>
+          <div className="book-upload-note"><FileText size={14} /><span>We extract the book title, author, and chapter headings. Your uploaded file stays in this local workspace.</span></div>
+          {error && <div className="field-error">{error}</div>}
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit" disabled={busy || !file}>{uploading ? <LoaderCircle size={16} className="spin" /> : <BookOpen size={16} />} {uploading ? 'Reading book…' : 'Continue to episode plan'} <ArrowRight size={15} /></button></div>
+        </form>}
+      </div>
+    </div>
+  )
+}
+
+function ProjectWorkspace({ project, section, saveStatus, busy, settings, onSection, onBack, onRename, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onCopy, onExport, onDownloadThumbnail, onSettings, allProjects, onCreateEpisodes, onOpenEpisode }: {
+  project: Project; section: WorkspaceSection; saveStatus: SaveStatus; busy: string; settings: ProviderSettings | null
+  allProjects: Project[]; onCreateEpisodes: () => Promise<void>; onOpenEpisode: (project: Project, section?: WorkspaceSection) => void
+  onSection: (section: WorkspaceSection) => void; onBack: () => void; onRename: () => void; onUpdate: (project: Project) => void
+  onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
+  onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
+}) {
+  return (
+    <div className="page workspace-page">
+      <div className="workspace-breadcrumb"><button onClick={onBack}><ArrowLeft size={15} /> Projects</button><ChevronRight size={14} /><span>{project.name}</span><span className={`save-state save-${saveStatus}`}>{saveStatus === 'saved' ? <><CheckCircle2 size={13} /> Saved</> : saveStatus === 'saving' ? <><LoaderCircle size={13} className="spin" /> Saving</> : <><CircleHelp size={13} /> Save error</>}</span></div>
+      <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{project.contentType.toUpperCase()} PROJECT</div><h1>{project.name} <button className="inline-icon-button" onClick={onRename} aria-label="Rename project"><Pencil size={16} /></button></h1></div>{!project.bookSeries && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}</header>
+      {project.bookSeries ? <BookSeriesWorkspace project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
+        <nav className="workflow-nav" aria-label="Project workflow">
+          {workflow.map(({ id, label, icon: Icon }, index) => <button key={id} className={`workflow-tab ${section === id ? 'active' : ''} ${index < workflow.findIndex((item) => item.id === section) ? 'complete' : ''}`} onClick={() => onSection(id)}><span className="workflow-index">{index < workflow.findIndex((item) => item.id === section) ? <Check size={13} /> : `0${index + 1}`}</span><Icon size={16} /><span>{label}</span><ChevronRight size={13} className="tab-chevron" /></button>)}
+        </nav>
+        {section === 'brief' && <BriefSection project={project} onUpdate={onUpdate} onNext={() => onSection('content')} />}
+        {section === 'content' && <ContentSection project={project} busy={busy} onUpdate={onUpdate} onAction={onAction} onCopy={onCopy} onNext={() => onSection('thumbnail')} />}
+        {section === 'thumbnail' && <ThumbnailSection project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
+        {section === 'export' && <ExportSection project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
+      </>}
+      <div className="workspace-footnote"><span className="footnote-mark">SC</span><span>Your work saves as you go.</span><span className="footnote-spacer" />{project.bookSeries ? <button onClick={onBack}>Back to projects</button> : <button onClick={() => onSection('brief')}>Back to brief</button>}<span>·</span><span>Autosave is {saveStatus === 'saved' ? 'up to date' : saveStatus === 'saving' ? 'in progress' : 'paused'}</span></div>
+    </div>
+  )
+}
+
+function BookSeriesWorkspace({ project, busy, allProjects, onUpdate, onCreateEpisodes, onOpenEpisode }: {
+  project: Project
+  busy: string
+  allProjects: Project[]
+  onUpdate: (project: Project) => void
+  onCreateEpisodes: () => Promise<void>
+  onOpenEpisode: (project: Project) => void
+}) {
+  const series = project.bookSeries as NonNullable<Project['bookSeries']>
+  if (!project.bookSeries) return null
+  const waiting = series.episodes.filter((episode) => episode.selected && !episode.projectId).length
+  const created = series.episodes.filter((episode) => episode.projectId).length
+  const allRemainingSelected = series.episodes.every((episode) => episode.projectId || episode.selected)
+
+  function updateEpisode(id: string, changes: Partial<BookEpisodePlan>) {
+    onUpdate({ ...project, bookSeries: { ...series, episodes: series.episodes.map((episode) => episode.id === id ? { ...episode, ...changes } : episode) } })
+  }
+
+  function addChapter() {
+    const number = Math.max(0, ...series.episodes.filter((episode) => episode.kind === 'chapter').map((episode) => episode.number)) + 1
+    const episode = { id: crypto.randomUUID(), number, title: `Chapter ${number} — Add chapter title`, kind: 'chapter' as const, contextExcerpt: '', selected: true, projectId: null }
+    onUpdate({ ...project, bookSeries: { ...series, episodes: [...series.episodes, episode] } })
+  }
+
+  return <section className="content-section book-series-section">
+    <div className="section-lead split-lead book-series-lead"><div><div className="eyebrow">BOOK SERIES / EPISODE PLANNER</div><h2>Turn the book into a livestream series.</h2><p>Review the introduction and detected chapters. Each selected episode becomes its own editable project with title, description, and visual direction starters.</p></div><button className="button button-secondary" onClick={addChapter}><Plus size={15} /> Add a missed chapter</button></div>
+    <div className="book-source-bar"><span className="book-source-icon"><BookOpen size={19} /></span><div className="book-source-main"><div className="eyebrow">SOURCE BOOK</div><b>{series.title}</b><span>{series.author ? `by ${series.author} · ` : ''}{series.sourceFilename} · {series.sourceFormat}</span></div><div className="book-series-counts"><div><b>{series.episodes.length}</b><span>episodes</span></div><div><b>{created}</b><span>created</span></div></div></div>
+    <div className="episode-planner-heading"><div><div className="eyebrow">EPISODE PLAN</div><h3>{waiting ? `${waiting} ready to create` : 'Your episode projects are ready'}</h3></div><button className="text-button" onClick={() => onUpdate({ ...project, bookSeries: { ...series, episodes: series.episodes.map((episode) => ({ ...episode, selected: episode.projectId ? episode.selected : !allRemainingSelected })) } })} disabled={busy === 'episodes' || created === series.episodes.length}>{allRemainingSelected ? 'Clear remaining' : 'Select all remaining'}</button></div>
+    <div className="episode-list">{series.episodes.map((episode, index) => {
+      const linkedProject = episode.projectId ? allProjects.find((item) => item.id === episode.projectId) : undefined
+      const isCreated = Boolean(episode.projectId)
+      return <article className={`episode-row ${episode.selected ? 'is-selected' : ''} ${isCreated ? 'is-created' : ''}`} key={episode.id}>
+        <label className="episode-checkbox" aria-label={`${episode.selected ? 'Deselect' : 'Select'} ${episode.title}`}><input type="checkbox" checked={episode.selected} disabled={isCreated} onChange={(event) => updateEpisode(episode.id, { selected: event.target.checked })} /><span className="custom-check">{episode.selected && <Check size={12} />}</span></label>
+        <div className="episode-index">{episode.kind === 'intro' ? <span>INTRO</span> : String(index).padStart(2, '0')}</div>
+        <div className="episode-detail"><div className="episode-topline"><span className={`episode-kind ${episode.kind}`}>{episode.kind === 'intro' ? 'PREFACE / INTRODUCTION' : `CHAPTER ${episode.number}`}</span>{isCreated && <span className="episode-created-label"><CheckCircle2 size={12} /> PROJECT CREATED</span>}</div><input className="episode-title-input" maxLength={140} aria-label={`Episode ${index + 1} title`} value={episode.title} disabled={isCreated} onChange={(event) => updateEpisode(episode.id, { title: event.target.value })} />{episode.contextExcerpt ? <p className="episode-context">{episode.contextExcerpt.slice(0, 260)}{episode.contextExcerpt.length > 260 ? '…' : ''}</p> : <p className="episode-context episode-no-context">No text excerpt detected. Add the chapter title and episode context after creating the project.</p>}</div>
+        <div className="episode-row-action">{linkedProject ? <button className="button button-secondary episode-open" onClick={() => onOpenEpisode(linkedProject)}><Pencil size={14} /> Open project <ArrowRight size={14} /></button> : <span className="episode-draft-label">{episode.selected ? 'Included' : 'Skipped'}</span>}</div>
+      </article>
+    })}</div>
+    <div className="episode-plan-footer"><div className="episode-footer-note"><CheckCircle2 size={15} /><span>Titles can be edited here. Copy and thumbnail directions are ready to refine inside each livestream project.</span></div><button className="button button-primary" disabled={busy === 'episodes' || waiting === 0} onClick={() => void onCreateEpisodes()}>{busy === 'episodes' ? <LoaderCircle size={16} className="spin" /> : <Radio size={16} />}{busy === 'episodes' ? 'Creating projects…' : `Create ${waiting} livestream ${waiting === 1 ? 'project' : 'projects'}`}<ArrowRight size={15} /></button></div>
+  </section>
+}
+
+function BriefSection({ project, onUpdate, onNext }: { project: Project; onUpdate: (project: Project) => void; onNext: () => void }) {
+  function updateField(field: keyof Brief, value: string) {
+    const brief = { ...project.brief, [field]: value }
+    onUpdate({ ...project, brief, ...(field === 'topic' && value.trim() ? { name: value } : {}) })
+  }
+  return (
+    <section className="content-section brief-section">
+      <div className="section-lead"><div className="eyebrow">01 / THE IDEA</div><h2>Start with the story.</h2><p>Capture the part you know. Leave the rest open for later.</p></div>
+      <div className="form-layout">
+        <div className="form-main">
+          <label className="field-label" htmlFor="brief-topic">Working title or topic <span>Required</span></label>
+          <input id="brief-topic" className="text-input text-input-large" value={project.brief.topic} maxLength={140} placeholder="What are you making?" onChange={(event) => updateField('topic', event.target.value)} />
+          <label className="field-label field-spaced" htmlFor="brief-summary">The short version <span>Optional</span></label>
+          <textarea id="brief-summary" className="text-area" rows={4} maxLength={3000} value={project.brief.summary} placeholder="What's the core idea? What do you want people to understand, feel, or do?" onChange={(event) => updateField('summary', event.target.value)} />
+          <div className="char-count">{project.brief.summary.length} / 3,000</div>
+          <label className="field-label field-spaced" htmlFor="brief-points">Talking points or agenda <span>Optional</span></label>
+          <textarea id="brief-points" className="text-area" rows={4} maxLength={3000} value={project.brief.talkingPoints} placeholder="A few beats, questions, or details you want to cover" onChange={(event) => updateField('talkingPoints', event.target.value)} />
+          <div className="form-two-columns">
+            <div><label className="field-label field-spaced" htmlFor="brief-audience">Who is it for? <span>Optional</span></label><input id="brief-audience" className="text-input" value={project.brief.audience} placeholder="e.g. First-time camera buyers" onChange={(event) => updateField('audience', event.target.value)} /></div>
+            <div><label className="field-label field-spaced" htmlFor="brief-tone">Tone <span>Optional</span></label><input id="brief-tone" className="text-input" value={project.brief.tone} placeholder="e.g. Curious, grounded, playful" onChange={(event) => updateField('tone', event.target.value)} /></div>
+          </div>
+          <label className="field-label field-spaced" htmlFor="brief-keywords">Words or phrases to keep in mind <span>Optional</span></label>
+          <input id="brief-keywords" className="text-input" value={project.brief.keywords} placeholder="Separate a few phrases with commas" onChange={(event) => updateField('keywords', event.target.value)} />
+          <label className="field-label field-spaced" htmlFor="brief-links">Reference links <span>Optional</span></label>
+          <textarea id="brief-links" className="text-area" rows={2} value={project.brief.referenceLinks} placeholder="Paste URLs that help explain the idea" onChange={(event) => updateField('referenceLinks', event.target.value)} />
+        </div>
+        <aside className="brief-aside"><div className="aside-card aside-guidance"><div className="aside-icon"><Sparkles size={16} /></div><div className="eyebrow">A NOTE FOR LATER</div><b>Keep the promise clear.</b><p>One specific reason to watch is more useful than a long list of details.</p></div><div className="aside-facts"><div><span>CONTENT TYPE</span><b>{project.contentType}</b></div><div><span>CREATED</span><b>{new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(project.createdAt * 1000))}</b></div></div></aside>
+      </div>
+      <SectionFooter label="Next: content package" onNext={onNext} />
+    </section>
+  )
+}
+
+function ContentSection({ project, busy, onUpdate, onAction, onCopy, onNext }: {
+  project: Project; busy: string; onUpdate: (project: Project) => void
+  onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
+  onCopy: (text: string, label?: string) => Promise<void>; onNext: () => void
+}) {
+  const content = project.content
+  function setContent(field: keyof typeof content, value: string | string[]) { onUpdate({ ...project, content: { ...content, [field]: value } }) }
+  return (
+    <section className="content-section package-section">
+      <div className="section-lead split-lead"><div><div className="eyebrow">02 / THE PACKAGE</div><h2>Give the idea its words.</h2><p>Shape a title and supporting copy that sound like you.</p></div><button className="button button-secondary" onClick={() => void onAction('package', 'package')} disabled={busy === 'package'}>{busy === 'package' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Generate suggestions</button></div>
+      <div className="provider-note"><Sparkles size={14} /><span>Local development suggestions</span><span className="note-divider">·</span><span>Rule-based starters, not AI-generated copy</span></div>
+      <div className="package-card">
+        <div className="package-card-head"><div><div className="eyebrow">01 / TITLE IDEAS</div><h3>Choose a clear promise.</h3></div><button className="text-button" onClick={() => void onAction('title', 'title')} disabled={busy === 'title'}>{busy === 'title' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div>
+        <div className="title-ideas">
+          {content.titleIdeas.length ? content.titleIdeas.map((idea, index) => <button key={`${idea}-${index}`} className={`title-idea ${content.selectedTitle === idea ? 'selected' : ''}`} onClick={() => { setContent('selectedTitle', idea) }}><span className="radio-indicator">{content.selectedTitle === idea && <span />}</span><span>{idea}</span>{content.selectedTitle === idea && <span className="recommended-mark"><Check size={13} /> PICKED</span>}</button>) : <div className="section-empty"><p>Start with a few title directions built around your brief.</p><button className="text-button" onClick={() => void onAction('package', 'package')}><Sparkles size={14} /> Generate a first pass</button></div>}
+        </div>
+        <label className="field-label field-spaced" htmlFor="selected-title">Selected title <span>Editable</span></label><div className="input-with-action"><input id="selected-title" className="text-input" value={content.selectedTitle} placeholder="Select a title idea or write your own" onChange={(event) => setContent('selectedTitle', event.target.value)} /><button className="icon-button" onClick={() => void onCopy(content.selectedTitle, 'Title')} aria-label="Copy selected title"><Copy size={15} /></button></div>
+      </div>
+      <div className="package-card copy-card">
+        <div className="package-card-head"><div><div className="eyebrow">02 / DESCRIPTION</div><h3>Set the context.</h3></div><div className="card-actions"><button className="text-button" onClick={() => void onAction('description', 'description')} disabled={busy === 'description'}>{busy === 'description' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button><button className="icon-button" onClick={() => void onCopy(content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div></div>
+        <textarea className="text-area content-copy-area" rows={7} value={content.description} placeholder="A concise, natural description will appear here. You can edit every line." onChange={(event) => setContent('description', event.target.value)} />
+      </div>
+      <div className="package-grid">
+        <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">03 / PINNED COMMENT</div><h3>Keep the conversation open.</h3></div><div className="card-actions"><button className="text-button" onClick={() => void onAction('comment', 'comment')} disabled={busy === 'comment'}>{busy === 'comment' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button><button className="icon-button" onClick={() => void onCopy(content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div></div><textarea className="text-area" rows={4} value={content.pinnedComment} placeholder="An optional question to pin under the video" onChange={(event) => setContent('pinnedComment', event.target.value)} /></div>
+        <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">04 / {project.contentType === 'Livestream' ? 'AGENDA' : 'CHAPTER OUTLINE'}</div><h3>Make the flow visible.</h3></div><button className="text-button" onClick={() => void onAction('agenda', 'agenda')} disabled={busy === 'agenda'}>{busy === 'agenda' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div><textarea className="text-area" rows={4} value={content.agendaOrChapters} placeholder="Optional agenda or chapter outline" onChange={(event) => setContent('agendaOrChapters', event.target.value)} /></div>
+      </div>
+      <div className="tags-card"><div><div className="eyebrow">05 / KEYWORDS</div><h3>Useful search terms.</h3></div><div className="tag-content"><input className="tag-input" aria-label="Editable keywords, separated by commas" value={content.tags.join(', ')} placeholder="Add keywords, separated by commas" onChange={(event) => setContent('tags', event.target.value.split(',').map((tag) => tag.trim()).filter(Boolean))} /><div className="tag-actions"><button className="text-button" onClick={() => void onAction('tags', 'tags')} disabled={busy === 'tags'}>{busy === 'tags' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />} Refresh</button><button className="icon-button" onClick={() => void onCopy(content.tags.join(', '), 'Tags')} aria-label="Copy tags"><Copy size={14} /></button></div></div></div>
+      <SectionFooter label="Next: thumbnail studio" onNext={onNext} />
+    </section>
+  )
+}
+
+function ThumbnailSection({ project, busy, settings, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onSettings, onNext }: {
+  project: Project; busy: string; settings: ProviderSettings | null; onUpdate: (project: Project) => void
+  onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
+  onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onSettings: () => void; onNext: () => void
+}) {
+  const selected = project.concepts.find((concept) => concept.id === project.selectedConceptId) || project.concepts[0]
+  const selectedIndex = Math.max(0, project.concepts.findIndex((concept) => concept.id === selected?.id))
+  const [promptOpen, setPromptOpen] = useState(false)
+  function selectConcept(id: string) { onUpdate({ ...project, selectedConceptId: id }) }
+  return (
+    <section className="content-section thumbnail-section">
+      <div className="section-lead split-lead"><div><div className="eyebrow">03 / THUMBNAIL STUDIO</div><h2>Find the visual idea.</h2><p>Start with a direction. Keep the frame simple, clear, and compelling.</p></div><button className="button button-secondary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} {project.concepts.length ? 'Explore 3 more directions' : 'Generate directions'}</button></div>
+      <div className="provider-note"><span className="local-pill"><span className="provider-dot" /> LOCAL STARTERS</span><span>Concepts are structured prompts, not AI-generated art.</span></div>
+      {selected ? <div className="thumbnail-workspace">
+        <div className="thumbnail-main-column">
+          <div className="thumbnail-preview-head"><div><span className="eyebrow">DIRECTION PREVIEW</span><h3>{selected.name}</h3></div><span className="aspect-label">16:9 <span>·</span> SKETCH</span></div>
+          <ConceptArtwork concept={selected} index={selectedIndex} />
+          <div className="sketch-caption"><span><span className="sketch-caption-dot" /> Layout sketch only</span><span>This is not an image export</span></div>
+          <div className="concept-explanation"><div className="eyebrow">WHY IT COULD WORK</div><p>{selected.promise}</p></div>
+          <div className="thumbnail-checks"><div className="eyebrow">FRAME GUIDANCE</div><div className="guidance-row"><span><CheckCircle2 size={15} /> 16:9 target frame</span><span><CheckCircle2 size={15} /> One main focal point</span><span><CheckCircle2 size={15} /> Short text suggestion</span></div><p>These are prompt-level reminders. No image has been measured or checked.</p></div>
+        </div>
+        <aside className="thumbnail-side-column">
+          <div className="directions-head"><div><div className="eyebrow">VISUAL DIRECTIONS</div><h3>{project.concepts.length} saved</h3></div><span className="directions-count">{String(project.concepts.length).padStart(2, '0')}</span></div>
+          <div className="direction-list">{project.concepts.map((concept, index) => <button className={`direction-card ${selected.id === concept.id ? 'active' : ''}`} key={concept.id} onClick={() => selectConcept(concept.id)}>
+            <span className={`direction-thumb art-style-${index % 3}`}><span className="direction-thumb-light" /><span className="direction-thumb-orb" /><span className="direction-thumb-object" /><span className="direction-thumb-title">{concept.suggestedText}</span><span className="direction-thumb-index">0{index + 1}</span></span>
+            <span className="direction-meta"><span><b>{concept.name}</b><small>Distinct visual approach</small></span>{selected.id === concept.id ? <span className="selected-check"><Check size={14} /></span> : <ChevronRight size={15} />}</span>
+          </button>)}</div>
+          <div className="direction-detail"><div className="eyebrow">THE COMPOSITION</div><p>{selected.composition}</p><div className="detail-divider" /><div className="detail-label">MAIN SUBJECT</div><p>{selected.mainSubject}</p><div className="detail-divider" /><div className="detail-label">LIGHT & COLOR</div><p>{selected.lightingColor}</p><button className="text-button prompt-toggle" onClick={() => setPromptOpen(!promptOpen)}>{promptOpen ? 'Hide full prompt' : 'View full prompt'} <ChevronDown size={14} className={promptOpen ? 'rotate' : ''} /></button>{promptOpen && <div className="prompt-box">{selected.generationPrompt}</div>}</div>
+        </aside>
+      </div> : <div className="concept-empty"><div className="concept-empty-art"><div className="empty-art-ring" /><div className="empty-art-block" /><span>VISUAL<br />DIRECTION</span></div><div className="concept-empty-copy"><div className="eyebrow">A GOOD FRAME STARTS WITH ONE IDEA</div><h3>Choose a visual anchor.</h3><p>Generate three deliberately different directions: a hero object, a scene, and a visual contrast. Pick one to explore in detail.</p><button className="button button-primary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Generate 3 directions <ArrowRight size={15} /></button></div></div>}
+      <div className="image-provider-callout"><div className="provider-callout-icon"><ImageIcon size={18} /></div><div className="provider-callout-copy"><div className="provider-callout-title">Image generation needs a server provider.</div><p>{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</p>{settings?.missingEnvironmentVariables.length ? <div className="env-tags">{settings.missingEnvironmentVariables.map((name) => <code key={name}>{name}</code>)}</div> : null}</div><button className="text-button" onClick={onSettings}>Provider setup <ArrowUpRight size={14} /></button></div>
+      {project.versions.length > 0 && <div className="version-review"><div className="version-review-head"><div><div className="eyebrow">GENERATED VERSIONS</div><h3>Compare and choose a final.</h3></div><span>{String(project.versions.length).padStart(2, '0')} saved</span></div><div className="version-grid">{project.versions.map((version, index) => <article className={`version-card ${project.selectedThumbnailVersionId === version.id ? 'is-final' : ''}`} key={version.id}><div className="version-image"><img src={version.imageUrlOrStorageKey} alt={`Thumbnail version ${index + 1}`} /><span>V{String(index + 1).padStart(2, '0')}</span></div><div className="version-card-footer"><div><b>{project.concepts.find((concept) => concept.id === version.conceptId)?.name || 'Thumbnail direction'}</b><small>{relativeTime(version.createdAt)}</small></div><div className="version-actions"><button className={`text-button ${project.selectedThumbnailVersionId === version.id ? 'final-tag' : ''}`} onClick={() => void onSelectVersion(version.id)} disabled={busy === 'select-version'}>{project.selectedThumbnailVersionId === version.id ? <><Check size={13} /> Final</> : 'Set as final'}</button><button className="icon-button danger-icon" onClick={() => void onDeleteVersion(version.id)} aria-label={`Delete thumbnail version ${index + 1}`} title="Delete version"><Trash2 size={13} /></button></div></div><details className="version-prompt"><summary>Prompt & settings</summary><p>{version.prompt}</p><code>{version.generationSettings}</code></details></article>)}</div></div>}
+      <div className="refinement-card"><div className="refinement-copy"><div className="eyebrow">REFINE THE DIRECTION</div><h3>What would you change?</h3><p>Your instruction is saved with the project and ready for the provider adapter.</p></div><textarea className="text-area refinement-input" rows={2} value={project.refinementInstruction} placeholder="Make the object larger, simplify the background, shift the light warmer…" onChange={(event) => onUpdate({ ...project, refinementInstruction: event.target.value })} /><div className="refinement-actions"><span><CircleHelp size={14} /> Refinement text is saved; generation is not available yet.</span><button className="button button-disabled" onClick={() => void onGenerateImage(selected.id, project.refinementInstruction)} disabled={!settings?.imageProviderConfigured || busy === 'image'} title="Connect a server-side image provider in Settings to generate an image.">{busy === 'image' ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Generate image <span className="required-label">Provider required</span></button></div></div>
+      <SectionFooter label="Next: export" onNext={onNext} />
+    </section>
+  )
+}
+
+function ConceptArtwork({ concept, index }: { concept: Project['concepts'][number]; index: number }) {
+  return <div className={`art-canvas concept-canvas art-style-${index % 3}`}>
+    <div className="art-overline">VISUAL STUDY / 0{index + 1}</div><div className="art-scene-grid" /><div className="art-sphere" />
+    <div className="art-object"><div className="object-screen"><span className="object-screen-dot" /><span className="object-screen-line" /></div><div className="object-rim" /></div>
+    <div className="art-copy-block"><span>{concept.suggestedText.split(' ').slice(0, 2).join(' ')}</span><b>{concept.suggestedText.split(' ').slice(2).join(' ') || concept.name}</b></div>
+    <div className="art-corner">{concept.name.toUpperCase()}</div>
+  </div>
+}
+
+function ExportSection({ project, settings, onCopy, onExport, onDownloadThumbnail, onSettings }: {
+  project: Project; settings: ProviderSettings | null; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
+}) {
+  const finalVersion = project.versions.find((version) => version.id === project.selectedThumbnailVersionId)
+  return (
+    <section className="content-section export-section">
+      <div className="section-lead"><div className="eyebrow">04 / EXPORT</div><h2>Ready when you are.</h2><p>Copy your finished words or download a bundle to keep the whole brief together.</p></div>
+      <div className="export-layout">
+        <div className="export-main">
+          <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>
+          <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div></div>
+        </div>
+        <aside className="export-aside"><div className="export-bundle-card"><span className="bundle-icon"><FileText size={20} /></span><div className="eyebrow">YOUR PROJECT, IN ONE FILE</div><h3>Take the whole brief.</h3><p>Download your brief, copy, visual directions, and prompts as a JSON project bundle.</p><button className="button button-primary" onClick={onExport}><Download size={16} /> Download project bundle</button><small>Images are included only after a provider generates and stores them.</small></div><div className="export-status-card"><div className="eyebrow">IMAGE PROVIDER</div><div className="provider-status-line"><span className={`provider-dot ${settings?.imageProviderConfigured ? 'ready' : ''}`} /><b>{settings?.imageProviderConfigured ? 'Connected' : 'Setup needed'}</b></div><p>{settings?.imageProviderConfigured ? settings.imageProviderMessage : 'PNG and JPEG export unlock after an image provider adapter is connected.'}</p><button className="text-button" onClick={onSettings}>Open settings <ArrowUpRight size={14} /></button></div></aside>
+      </div>
+    </section>
+  )
+}
+
+function SettingsPage({ settings, onRefresh, busy }: { settings: ProviderSettings | null; onRefresh: () => void; busy: boolean }) {
+  return (
+    <div className="page settings-page">
+      <div className="page-topline"><span className="eyebrow">WORKSPACE / SETTINGS</span></div>
+      <div className="settings-heading"><div><h1>Settings</h1><p>Provider and storage status for this local studio.</p></div><button className="button button-secondary" onClick={onRefresh} disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Refresh status</button></div>
+      <div className="settings-section-label"><span className="eyebrow">GENERATIVE PROVIDERS</span><span>Server-side configuration</span></div>
+      <div className="settings-card"><div className="settings-icon text-provider-icon"><Sparkles size={18} /></div><div className="settings-card-main"><div className="settings-card-head"><div><h3>Text suggestions</h3><p>Content ideas and thumbnail direction starters.</p></div><span className="status-chip status-demo">Development mode</span></div><div className="settings-detail-row"><span>Current provider</span><b>{settings?.textProvider || 'Local development suggestions'}</b></div><div className="provider-explainer">This provider uses local rules to create editable starting points. It does not call an AI model and its output is labeled in the workspace.</div></div></div>
+      <div className="settings-card"><div className="settings-icon image-provider-icon"><ImageIcon size={18} /></div><div className="settings-card-main"><div className="settings-card-head"><div><h3>Image generation</h3><p>Create, refine, and export thumbnail images.</p></div><span className="status-chip status-missing"><span className="status-dot" /> Setup needed</span></div><div className="provider-explainer image-explainer">{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</div><div className="env-block"><span className="eyebrow">SERVER ENVIRONMENT VARIABLES</span>{(settings?.missingEnvironmentVariables.length ? settings.missingEnvironmentVariables : ['STREAMCRAFT_IMAGE_PROVIDER_URL', 'STREAMCRAFT_IMAGE_PROVIDER_KEY']).map((name) => <code key={name}>{name}</code>)}</div><p className="settings-security"><CheckCircle2 size={15} /> Provider credentials belong on the Rust server. They are never entered into this browser.</p></div></div>
+      <div className="settings-section-label storage-label"><span className="eyebrow">PROJECT STORAGE</span><span>Local development</span></div>
+      <div className="settings-card"><div className="settings-icon storage-icon"><FolderOpen size={18} /></div><div className="settings-card-main"><div className="settings-card-head"><div><h3>SQLite database</h3><p>Your projects persist on this machine across restarts.</p></div><span className="status-chip status-ready"><span className="status-dot ready" /> Connected</span></div><div className="settings-detail-row"><span>Project database</span><code>{settings?.projectDatabasePath || 'data/streamcraft.sqlite3'}</code></div><div className="settings-detail-row"><span>Thumbnail storage</span><div className="settings-storage-value"><b>{settings?.assetStorageBackend || 'Local filesystem'}</b><code>{settings?.assetStorageDirectory || 'data/assets'}</code></div></div><div className="settings-detail-row"><span>Uploaded books</span><code>{settings?.bookStorageDirectory || 'data/books'}</code></div><div className="settings-detail-row"><span>App access</span><b className={settings?.accessControlEnabled ? '' : 'access-unprotected'}>{settings?.accessControlEnabled ? 'Password protected' : 'No password protection'}</b></div><div className="provider-explainer">Projects and book source files are stored locally. Book files are kept outside SQLite, alongside generated thumbnail assets.</div></div></div>
+      <div className="settings-footnote"><CircleHelp size={15} /><span>Book upload accepts PDF and EPUB files up to 30 MB. Scanned PDFs need OCR before Streamcraft can detect chapters.</span></div>
+    </div>
+  )
+}
+
+function SectionFooter({ label, onNext }: { label: string; onNext: () => void }) {
+  return <div className="section-footer"><span><CheckCircle2 size={15} /> Changes save automatically</span><button className="button button-primary" onClick={onNext}>{label} <ArrowRight size={15} /></button></div>
+}
+
+export default App
