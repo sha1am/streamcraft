@@ -694,10 +694,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .image-input { position: relative; overflow: hidden; width: 100%; }
 .image-input:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .image-input input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.pose-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; margin: 12px 0 8px; }
-.pose-grid button { background: #242a2b; border-radius: 6px; overflow: hidden; border: 2px solid #484f45; padding: 0; cursor: pointer; aspect-ratio: 1; }
+.pose-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); max-height: 320px; overflow-y: auto; gap: 7px; margin: 12px 0 8px; }
+.photo-mode { margin-top: 12px; }
+.pool-header { margin-top: 18px; font-size: 12px; }
+.pool-header strong { margin-right: auto; }
+.pose-tile { position: relative; }
+.pose-tile label { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 28px; height: 28px; background: #111a; border-radius: 0 6px; cursor: pointer; }
+.pose-tile input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.pose-grid button { display: block; width: 100%; background: #242a2b; border-radius: 6px; overflow: hidden; border: 2px solid #484f45; padding: 0; cursor: pointer; aspect-ratio: 1; }
 .pose-grid button[aria-pressed="true"] { border-color: var(--accent); background: #384426; }
-.pose-grid span, .pose-grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pose-details { margin: 9px 0; color: #dfe5d8; font-size: 12px; overflow-wrap: anywhere; }
+.photo-manager summary { cursor: pointer; color: #afb69e; font-size: 11px; margin: 12px 0; }
+.pose-grid canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
 .art-slider { display: grid; grid-template-columns: 74px minmax(0, 1fr); margin: 9px 0; align-items: center; font-size: 12px; color: #d1d5c6; }
 .art-slider input { min-width: 0; accent-color: var(--accent); }
 .photo-placeholder { display: grid; place-items: center; aspect-ratio: 16 / 9; padding: 20px; text-align: center; color: #afb69e; border: 1px dashed #49523e; font-size: 14px; }
