@@ -217,6 +217,18 @@ async fn create_project(
             error: "Choose Livestream, Video, or Other as the content type.".into(),
         });
     }
+    // A new project is a playlist. Manual playlists contain entries of the
+    // chosen format. Books use the chapter planner to create their entries.
+    if let Some(id) = &input.series_parent_id {
+        let parent = require_project(&state, id)?;
+        if !parent.is_playlist
+            || parent.book_series.is_some()
+            || parent.series_parent_id.is_some()
+            || parent.content_type != input.content_type
+        {
+            return Err(repo_error("Choose a matching manual playlist.".into()));
+        }
+    }
     let timestamp = now();
     let project = Project {
         id: Uuid::new_v4().to_string(),
@@ -231,7 +243,8 @@ async fn create_project(
         selected_concept_id: None,
         refinement_instruction: String::new(),
         book_series: None,
-        series_parent_id: None,
+        is_playlist: input.series_parent_id.is_none(),
+        series_parent_id: input.series_parent_id,
         series_episode_id: None,
         versions: Vec::new(),
         selected_thumbnail_version_id: None,
@@ -327,6 +340,7 @@ async fn upload_book_series(
         selected_concept_id: None,
         refinement_instruction: String::new(),
         book_series: Some(series),
+        is_playlist: true,
         series_parent_id: None,
         series_episode_id: None,
         versions: Vec::new(),
@@ -469,6 +483,7 @@ fn series_episode_project(
         selected_concept_id: None,
         refinement_instruction: String::new(),
         book_series: None,
+        is_playlist: false,
         series_parent_id: Some(parent.id.clone()),
         series_episode_id: Some(episode.id.clone()),
         versions: Vec::new(),
@@ -578,6 +593,13 @@ async fn update_project(
     project.brief.topic = project.brief.topic.trim().into();
     project.updated_at = now();
     let saved = require_project(&state, &id)?;
+    project.is_playlist = saved.is_playlist || saved.book_series.is_some();
+    project.content_type = saved.content_type;
+    project.series_parent_id = saved.series_parent_id;
+    project.series_episode_id = saved.series_episode_id;
+    if saved.book_series.is_some() != project.book_series.is_some() {
+        return Err(repo_error("Cannot change a playlist’s type.".into()));
+    }
     if let Some(series) = &mut project.book_series {
         let source = saved.book_series.ok_or_else(|| ApiError {
             error: "This project has no book.".into(),
@@ -656,6 +678,8 @@ async fn delete_project(
         .collect::<Vec<_>>();
     if let Some(series) = project.book_series.as_ref() {
         book_keys.push(series.source_asset_key.clone());
+    }
+    if project.is_playlist || project.book_series.is_some() {
         for child in all_projects
             .iter()
             .filter(|child| child.series_parent_id.as_deref() == Some(id.as_str()))

@@ -61,13 +61,16 @@ The deployed app uses one shared password; it does not provide individual accoun
 
 ## Current workflow
 
-- Create, reopen, rename, duplicate, and delete projects.
-- Edit a brief with only a topic required; edits autosave to SQLite.
+- Each top-level project is a playlist. Overview, Projects and the sidebar show each playlist once. Search by playlist or episode title, then open the playlist to browse its episodes.
+- **Book reading** uses the chapter plan for episode order. **Custom playlist** lets you add livestream, video or other episodes in creation order.
+- Open an episode to edit it, jump to its thumbnail or export, or move to another episode on the same editing tab. Use the playlist name to return to the list.
+- Existing books use the saved episode links, so no re-import is required. The API retains individual episode records for editing. Deleting a playlist also removes its episodes. Duplicating a playlist creates a new plan without copying episode edits.
+- Edit a brief with only a topic required. Changes autosave to the workspace database.
 - Generate editable, local development suggestions for titles, descriptions, comments, agendas, and tags. Regenerate supported sections individually and copy fields.
 - Create three different local thumbnail directions at a time, review their visual rationale, edit a refinement instruction, and preserve the directions with the project.
 - Download a JSON project bundle with its brief, copy, concepts, and prompts.
 - View provider and storage setup status in Settings. Hosted thumbnail and book files use a private Supabase Storage bucket through the Rust server.
-- Upload a PDF or EPUB to create a book series. Streamcraft extracts the title and author where available, detects chapter headings, and adds an introduction/preface episode to an editable plan. You can add missed chapters, select episodes, and create an individual livestream project for each selected episode.
+- Upload a PDF or EPUB to create a book series. Streamcraft extracts the title and author where available, detects chapter headings, and adds an introduction/preface episode to an editable plan. You can add missed chapters, select episodes, and add the selected livestreams to the playlist.
 - Each book episode opens in the normal project workflow with editable, rule-based title and description starters, a chapter agenda, and three local thumbnail direction starters. These are development suggestions, not AI-generated copy or images.
 
 Livestream thumbnails export directly from the browser as 1280 × 720 PNG or JPEG files. In Thumbnail studio, choose Cover & portrait to use the first page of a PDF or an embedded EPUB cover. Install Poppler locally for PDF covers. The Docker image includes it. You can replace the cover manually and add up to 24 portraits per series. Transparent PNGs layer over the background. Standard photos use a framed crop. Check the portraits in **Active photos** to rotate them across chapters in Auto. Clearing the selection leaves only the cover. When a subset is active, newly added portraits stay unchecked until selected. Click a face to pin any portrait to one stream, then choose Auto to return to the shared selection. Sign in with the same Streamcraft login on any device to load the book’s active pool, portraits and custom cover, plus pins, framing, colors and layout for each stream. Wait for “Synced with your account” before closing the page. Reopen the studio to load changes from another device.

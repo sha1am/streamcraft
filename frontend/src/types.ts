@@ -72,6 +72,7 @@ export interface Project {
   concepts: ThumbnailConcept[]
   selectedConceptId: string | null
   refinementInstruction: string
+  isPlaylist?: boolean
   bookSeries: BookSeries | null
   seriesParentId: string | null
   seriesEpisodeId: string | null

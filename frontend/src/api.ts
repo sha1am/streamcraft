@@ -33,8 +33,8 @@ export const api = {
   createSeriesEpisodes: (id: string) =>
     request<{ series: Project; projects: Project[] }>(`/projects/${id}/series/episodes`, { method: 'POST' }),
   listProjects: () => request<Project[]>('/projects'),
-  createProject: (name: string, contentType: ContentType) =>
-    request<Project>('/projects', { method: 'POST', body: JSON.stringify({ name, contentType }) }),
+  createProject: (name: string, contentType: ContentType, seriesParentId?: string) =>
+    request<Project>('/projects', { method: 'POST', body: JSON.stringify({ name, contentType, seriesParentId }) }),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
   updateProject: (project: Project) =>
     request<Project>(`/projects/${project.id}`, { method: 'PUT', body: JSON.stringify(project) }),

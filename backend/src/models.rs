@@ -90,6 +90,8 @@ pub struct Project {
     #[serde(default)]
     pub book_series: Option<BookSeries>,
     #[serde(default)]
+    pub is_playlist: bool,
+    #[serde(default)]
     pub series_parent_id: Option<String>,
     #[serde(default)]
     pub series_episode_id: Option<String>,
@@ -102,6 +104,8 @@ pub struct Project {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProjectRequest {
+    #[serde(default)]
+    pub series_parent_id: Option<String>,
     pub name: String,
     pub content_type: String,
 }

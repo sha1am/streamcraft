@@ -145,15 +145,29 @@ pub async fn save(
 ) -> Result<Response, ApiError> {
     blocking(move || {
         let project = require_project(&state, &key.to_string())?;
-        let streams: HashSet<_> = project
-            .book_series
-            .iter()
-            .flat_map(|book| book.episodes.iter())
-            .filter_map(|episode| episode.project_id.as_deref())
-            .collect();
-        library
-            .streams
-            .retain(|id, _| *id == key || streams.contains(id.to_string().as_str()));
+        if project.book_series.is_some() || !project.is_playlist {
+            let streams: HashSet<_> = project
+                .book_series
+                .iter()
+                .flat_map(|book| book.episodes.iter())
+                .filter_map(|episode| episode.project_id.as_deref())
+                .collect();
+            library
+                .streams
+                .retain(|id, _| *id == key || streams.contains(id.to_string().as_str()));
+        } else {
+            let streams: HashSet<_> = state
+                .projects
+                .list()
+                .map_err(repo_error)?
+                .into_iter()
+                .filter(|item| item.series_parent_id.as_deref() == Some(project.id.as_str()))
+                .map(|item| item.id)
+                .collect();
+            library
+                .streams
+                .retain(|id, _| streams.contains(&id.to_string()));
+        }
         let prefix = scope(&state, key);
         let previous = state
             .projects

@@ -32,7 +32,7 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
   const sourcePhoto = photos[active]
   const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
   const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
-  const source = files?.cover ? art.photoUrl(files.cover) : project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
+  const source = files?.cover ? art.photoUrl(files.cover) : project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
   const ready = !loading && (!sourcePhoto || selected !== null) && Boolean(cover || selected)
@@ -93,7 +93,7 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('png')}><Download size={15} />Download PNG</button>
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('jpeg')}><Download size={15} />Download JPEG</button>
       </div>
-      {!loading && !cover && project.seriesParentId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
+      {!loading && !cover && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
       {error && <p className="art-error" role="alert">{error}</p>}
     </div>
     {edit && <fieldset className="art-controls" disabled={Boolean(progress)}>
@@ -146,7 +146,7 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
       </div>
       <div className="eyebrow">BOOK COVER</div>
       {input('cover', cover ? 'Change cover' : 'Choose cover')}
-      {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesParentId ? 'Restore original cover' : 'Remove cover'}</button>}
+      {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesEpisodeId ? 'Restore original cover' : 'Remove cover'}</button>}
       <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {project.seriesParentId && 'Active photos apply to the whole series.'} Pins, colors and framing apply to this stream.</p>
     </fieldset>}
   </div>

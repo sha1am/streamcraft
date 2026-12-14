@@ -98,7 +98,7 @@ export function useArtwork(project: Project, enabled: boolean) {
   const savedPhotos = useRef(new Set<string>())
   const files = workspace?.library
   const settings = files?.streams[project.id] ?? defaults
-  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project.seriesParentId && !project.selectedConceptId)
+  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project.seriesEpisodeId && !project.selectedConceptId)
 
   useEffect(() => {
     if (!enabled) return
