@@ -709,6 +709,37 @@ fn asset_key(reference: &str) -> Option<String> {
     valid_local_key(key).then(|| key.to_owned())
 }
 
+async fn get_book_cover(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (bytes, mime) = tokio::task::spawn_blocking(move || {
+        let series = require_project(&state, &id)?
+            .book_series
+            .ok_or_else(|| ApiError {
+                error: "No source book for this project.".into(),
+            })?;
+        let source = state
+            .asset_storage
+            .load_book(&series.source_asset_key)
+            .map_err(repo_error)?;
+        book_ingest::book_cover(&source, &series.source_format).map_err(|error| ApiError { error })
+    })
+    .await
+    .map_err(|_| ApiError {
+        error: "Could not extract the book cover.".into(),
+    })??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn get_asset(
     State(state): State<AppState>,
     Path(key): Path<String>,
@@ -935,6 +966,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/media/{key}", get(get_asset))
         .route("/api/settings", get(settings))
         .route("/api/book-series", post(upload_book_series))
+        .route("/api/projects/{id}/series/cover", get(get_book_cover))
         .route("/api/projects/{id}/series/preview", post(preview_series))
         .route("/api/projects", get(list_projects).post(create_project))
         .route(

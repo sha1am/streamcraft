@@ -103,8 +103,73 @@ fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
 }
 
 fn extract_pdf_pages_with_poppler(bytes: &[u8]) -> Result<Option<Vec<String>>, String> {
-    let mut child = match Command::new("pdftotext")
-        .args(["-enc", "UTF-8", "-layout", "-", "-"])
+    let Some(output) = poppler_output(bytes, "pdftotext", &["-enc", "UTF-8", "-layout", "-", "-"])?
+    else {
+        return Ok(None);
+    };
+    let text = String::from_utf8_lossy(&output);
+    Ok(Some(text.split('\u{c}').map(str::to_owned).collect()))
+}
+
+// Only return raster images. Never serve an EPUB document or arbitrary archive entry.
+pub fn book_cover(bytes: &[u8], format: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let missing = "No cover found. Choose a cover image in Thumbnail studio.";
+    match format {
+        "PDF" => {
+            let jpeg = poppler_output(
+                bytes,
+                "pdftoppm",
+                &[
+                    "-q",
+                    "-f",
+                    "1",
+                    "-l",
+                    "1",
+                    "-singlefile",
+                    "-scale-to",
+                    "1600",
+                    "-jpeg",
+                    "-",
+                ],
+            )?
+            .filter(|image| image.starts_with(b"\xff\xd8\xff"))
+            .ok_or(missing)?;
+            Ok((jpeg, "image/jpeg"))
+        }
+        "EPUB" => {
+            validate_epub_archive(bytes)?;
+            let epub = Epub::parse_from_buffer(bytes).map_err(|_| missing)?;
+            let mut images = epub.images.into_iter().filter_map(|image| {
+                let mime = if image.content.starts_with(b"\xff\xd8\xff") {
+                    "image/jpeg"
+                } else if image.content.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    "image/png"
+                } else if image.content.starts_with(b"RIFF")
+                    && image.content.get(8..12) == Some(b"WEBP")
+                {
+                    "image/webp"
+                } else {
+                    return None;
+                };
+                let cover = image.id.to_lowercase().contains("cover")
+                    || image.href.to_lowercase().contains("cover");
+                Some((cover, image.content, mime))
+            });
+            let first = images.next().ok_or(missing)?;
+            let (_, data, mime) = if first.0 {
+                first
+            } else {
+                images.find(|entry| entry.0).unwrap_or(first)
+            };
+            Ok((data, mime))
+        }
+        _ => Err(missing.into()),
+    }
+}
+
+fn poppler_output(bytes: &[u8], program: &str, args: &[&str]) -> Result<Option<Vec<u8>>, String> {
+    let mut child = match Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -113,14 +178,12 @@ fn extract_pdf_pages_with_poppler(bytes: &[u8]) -> Result<Option<Vec<String>>, S
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
-            return Err(
-                "Could not start PDF text extraction. Try uploading the PDF again.".to_owned(),
-            );
+            return Err("Could not start PDF processing. Try uploading the PDF again.".to_owned());
         }
     };
 
     let mut stdin = child.stdin.take().ok_or_else(|| {
-        "Could not read text from this PDF. It may be damaged or password protected.".to_owned()
+        "Could not read this PDF. It may be damaged or password protected.".to_owned()
     })?;
     let input = bytes.to_vec();
     let writer = std::thread::Builder::new()
@@ -128,7 +191,7 @@ fn extract_pdf_pages_with_poppler(bytes: &[u8]) -> Result<Option<Vec<String>>, S
         .spawn(move || stdin.write_all(&input))
         .map_err(|_| "Could not process this PDF. Try uploading it again.".to_owned())?;
     let output = child.wait_with_output().map_err(|_| {
-        "Could not read text from this PDF. It may be damaged or password protected.".to_owned()
+        "Could not read this PDF. It may be damaged or password protected.".to_owned()
     });
     let input_result = writer
         .join()
@@ -136,14 +199,10 @@ fn extract_pdf_pages_with_poppler(bytes: &[u8]) -> Result<Option<Vec<String>>, S
     let output = output?;
 
     if !output.status.success() || input_result.is_err() {
-        return Err(
-            "Could not read text from this PDF. It may be damaged or password protected."
-                .to_owned(),
-        );
+        return Err("Could not read this PDF. It may be damaged or password protected.".to_owned());
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(Some(text.split('\u{c}').map(str::to_owned).collect()))
+    Ok(Some(output.stdout))
 }
 
 fn validate_epub_archive(bytes: &[u8]) -> Result<(), String> {

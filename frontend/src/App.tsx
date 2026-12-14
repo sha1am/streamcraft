@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './api'
+import { CoverStudio } from './CoverStudio'
 import { drawTitleCard, downloadCard } from './titleCard'
 import type { BookEpisodePlan, Brief, ContentType, Project, ProviderSettings, ThumbnailVersion, WorkspaceSection } from './types'
 
@@ -690,8 +691,8 @@ function ProjectWorkspace({ project, section, saveStatus, busy, settings, onSect
         </nav>
         {section === 'brief' && <BriefSection project={project} onUpdate={onUpdate} onNext={() => onSection('content')} />}
         {section === 'content' && <ContentSection project={project} busy={busy} onUpdate={onUpdate} onAction={onAction} onCopy={onCopy} onNext={() => onSection('thumbnail')} />}
-        {section === 'thumbnail' && <ThumbnailSection book={book} project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
-        {section === 'export' && <ExportSection book={book} project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
+        {section === 'thumbnail' && <ThumbnailSection key={project.id} book={book} project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
+        {section === 'export' && <ExportSection key={project.id} book={book} project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
       </>}
       <div className="workspace-footnote"><span className="footnote-mark">SC</span><span>Your work saves as you go.</span><span className="footnote-spacer" />{project.bookSeries ? <button onClick={onBack}>Back to projects</button> : <button onClick={() => onSection('brief')}>Back to brief</button>}<span>·</span><span>Autosave is {saveStatus === 'saved' ? 'up to date' : saveStatus === 'saving' ? 'in progress' : 'paused'}</span></div>
     </div>
@@ -857,6 +858,14 @@ function ContentSection({ project, busy, onUpdate, onAction, onCopy, onNext }: {
   )
 }
 
+function coverLayout(project: Project) {
+  try {
+    const choice = localStorage.getItem('layout:' + project.id)
+    if (choice) return choice === 'cover'
+  } catch { /* Use the project default when local storage is blocked. */ }
+  return Boolean(project.seriesParentId && !project.selectedConceptId)
+}
+
 function LivestreamCard({ project, book }: { project: Project; book: string }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
@@ -891,6 +900,12 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
   onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onSettings: () => void; onNext: () => void
 }) {
   const live = project.contentType === 'Livestream'
+  const [useCover, setUseCover] = useState(() => live && coverLayout(project))
+  function chooseLayout(enabled: boolean) {
+    setUseCover(enabled)
+    try { localStorage.setItem('layout:' + project.id, enabled ? 'cover' : 'cards') }
+    catch { /* Editing and download still work without storage. */ }
+  }
   const hasCards = live && project.concepts.some(item => item.name === 'Title card')
   const selected = project.concepts.find((concept) => concept.id === project.selectedConceptId) || project.concepts[0]
   const previewCard = live && ['Title card', 'Notebook', 'Index tab'].includes(selected?.name)
@@ -899,8 +914,13 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
   function selectConcept(id: string) { onUpdate({ ...project, selectedConceptId: id }) }
   return (
     <section className="content-section thumbnail-section">
-      <div className="section-lead split-lead"><div><div className="eyebrow">03 / THUMBNAIL STUDIO</div><h2>{live ? 'Livestream thumbnail' : 'Find the visual idea.'}</h2><p>{live ? 'Choose a layout for the title you selected in Content.' : 'Start with a direction. Keep the frame simple, clear, and compelling.'}</p></div>{!hasCards && <button className="button button-secondary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} {live ? 'Create title cards' : project.concepts.length ? 'Explore 3 more directions' : 'Generate directions'}</button>}</div>
-      {live ? <div className="provider-note"><Download size={14} /> Free title cards · 1280 × 720 · Created in your browser</div> : <div className="provider-note"><span className="local-pill"><span className="provider-dot" /> LOCAL STARTERS</span><span>Concepts are structured prompts, not AI-generated art.</span></div>}
+      <div className="section-lead split-lead"><div><div className="eyebrow">03 / THUMBNAIL STUDIO</div><h2>{live ? 'Livestream thumbnail' : 'Find the visual idea.'}</h2><p>{live ? 'Choose a layout for your stream. Download a 1280 × 720 PNG or JPEG.' : 'Start with a direction. Keep the frame simple, clear, and compelling.'}</p></div>{!hasCards && !useCover && <button className="button button-secondary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} {live ? 'Create title cards' : project.concepts.length ? 'Explore 3 more directions' : 'Generate directions'}</button>}</div>
+      {live && <div className="art-switch" role="group" aria-label="Thumbnail layout">
+        <button aria-pressed={useCover} onClick={() => chooseLayout(true)}>Cover &amp; portrait</button>
+        <button aria-pressed={!useCover} onClick={() => chooseLayout(false)}>Title cards</button>
+      </div>}
+      {useCover ? <CoverStudio project={project} edit /> : <>
+      {!live && <div className="provider-note">These concepts are prompts for image generation.</div>}
       {selected ? <div className="thumbnail-workspace">
         <div className="thumbnail-main-column">
           <div className="thumbnail-preview-head"><div><span className="eyebrow">DIRECTION PREVIEW</span><h3>{selected.name}</h3></div><span className="aspect-label">16:9 <span>·</span> {previewCard ? '1280 × 720' : 'SKETCH'}</span></div>
@@ -923,6 +943,7 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
       {(!live || settings?.imageProviderConfigured) && <div className="image-provider-callout"><div className="provider-callout-icon"><ImageIcon size={18} /></div><div className="provider-callout-copy"><div className="provider-callout-title">Image generation needs a server provider.</div><p>{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</p>{settings?.missingEnvironmentVariables.length ? <div className="env-tags">{settings.missingEnvironmentVariables.map((name) => <code key={name}>{name}</code>)}</div> : null}</div><button className="text-button" onClick={onSettings}>Provider setup <ArrowUpRight size={14} /></button></div>}
       {project.versions.length > 0 && <div className="version-review"><div className="version-review-head"><div><div className="eyebrow">GENERATED VERSIONS</div><h3>Compare and choose a final.</h3></div><span>{String(project.versions.length).padStart(2, '0')} saved</span></div><div className="version-grid">{project.versions.map((version, index) => <article className={`version-card ${project.selectedThumbnailVersionId === version.id ? 'is-final' : ''}`} key={version.id}><div className="version-image"><img src={version.imageUrlOrStorageKey} alt={`Thumbnail version ${index + 1}`} /><span>V{String(index + 1).padStart(2, '0')}</span></div><div className="version-card-footer"><div><b>{project.concepts.find((concept) => concept.id === version.conceptId)?.name || 'Thumbnail direction'}</b><small>{relativeTime(version.createdAt)}</small></div><div className="version-actions"><button className={`text-button ${project.selectedThumbnailVersionId === version.id ? 'final-tag' : ''}`} onClick={() => void onSelectVersion(version.id)} disabled={busy === 'select-version'}>{project.selectedThumbnailVersionId === version.id ? <><Check size={13} /> Final</> : 'Set as final'}</button><button className="icon-button danger-icon" onClick={() => void onDeleteVersion(version.id)} aria-label={`Delete thumbnail version ${index + 1}`} title="Delete version"><Trash2 size={13} /></button></div></div><details className="version-prompt"><summary>Prompt & settings</summary><p>{version.prompt}</p><code>{version.generationSettings}</code></details></article>)}</div></div>}
       {(!live || settings?.imageProviderConfigured) && <div className="refinement-card"><div className="refinement-copy"><div className="eyebrow">REFINE THE DIRECTION</div><h3>What would you change?</h3><p>Your instruction is saved with the project and ready for the provider adapter.</p></div><textarea className="text-area refinement-input" rows={2} value={project.refinementInstruction} placeholder="Make the object larger, simplify the background, shift the light warmer…" onChange={(event) => onUpdate({ ...project, refinementInstruction: event.target.value })} /><div className="refinement-actions"><span><CircleHelp size={14} /> Refinement text is saved; generation is not available yet.</span><button className="button button-disabled" onClick={() => void onGenerateImage(selected.id, project.refinementInstruction)} disabled={!settings?.imageProviderConfigured || busy === 'image'} title="Connect a server-side image provider in Settings to generate an image.">{busy === 'image' ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Generate image <span className="required-label">Provider required</span></button></div></div>}
+      </>}
       <SectionFooter label="Next: export" onNext={onNext} />
     </section>
   )
@@ -942,6 +963,7 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
 }) {
   const finalVersion = project.versions.find((version) => version.id === project.selectedThumbnailVersionId)
   const useCard = project.contentType === 'Livestream' && !finalVersion
+  const useCover = useCard && coverLayout(project)
   return (
     <section className="content-section export-section">
       <div className="section-lead"><div className="eyebrow">04 / EXPORT</div><h2>Ready when you are.</h2><p>Copy your finished words or download a bundle to keep the whole brief together.</p></div>
@@ -949,10 +971,10 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
         <div className="export-main">
           {useCard ? <div className="export-card final-thumbnail-card">
             <div className="export-card-head">
-              <div><div className="eyebrow">LIVESTREAM THUMBNAIL</div><h3>Title card</h3></div>
+              <div><div className="eyebrow">LIVESTREAM THUMBNAIL</div><h3>{useCover ? 'Cover & portrait' : 'Title card'}</h3></div>
               <span className="export-status ready">1280 × 720</span>
             </div>
-            <LivestreamCard project={project} book={book} />
+            {useCover ? <CoverStudio project={project} /> : <LivestreamCard project={project} book={book} />}
           </div> : <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>}
           <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div>{project.content.pinnedComment && <div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div>}</div>
         </div>
