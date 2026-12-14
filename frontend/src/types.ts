@@ -58,7 +58,8 @@ export interface BookSeries {
   title: string
   author: string
   sourceFilename: string
-  sourceFormat: 'PDF' | 'EPUB'
+  sourceFormat: 'PDF' | 'EPUB' | 'Text'
+  prompt?: string
   sourceAssetKey: string
   episodes: BookEpisodePlan[]
 }
@@ -72,6 +73,7 @@ export interface Project {
   concepts: ThumbnailConcept[]
   selectedConceptId: string | null
   refinementInstruction: string
+  approved?: { id: string; filename: string; approvedAt: number } | null
   isPlaylist?: boolean
   bookSeries: BookSeries | null
   seriesParentId: string | null
@@ -96,4 +98,4 @@ export interface ProviderSettings {
   accessControlEnabled: boolean
 }
 
-export type WorkspaceSection = 'brief' | 'content' | 'thumbnail' | 'export'
+export type WorkspaceSection = 'review' | 'brief' | 'content' | 'thumbnail' | 'export'

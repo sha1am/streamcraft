@@ -18,7 +18,7 @@ pub fn account(username: Option<&str>) -> String {
         .map(|name| format!("{:x}", Sha256::digest(name.as_bytes())))
         .unwrap_or_else(|| "local".into())
 }
-fn scope(state: &AppState, key: Uuid) -> String {
+pub(crate) fn scope(state: &AppState, key: Uuid) -> String {
     format!("art-{}-{key}", state.account)
 }
 
@@ -38,6 +38,8 @@ struct Photo {
 }
 #[derive(Serialize, Deserialize)]
 struct Settings {
+    #[serde(default, rename = "photoId")]
+    photo_id: Option<Uuid>,
     pose: i16,
     theme: i16,
     frame: Frame,
@@ -77,7 +79,7 @@ impl Library {
                 v.iter().all(|i| *i < self.photos.len()) && v.windows(2).all(|w| w[0] < w[1])
             })
             && self.streams.values().all(|s| {
-                (-2..self.photos.len() as i16).contains(&s.pose)
+                (-2..24).contains(&s.pose)
                     && (-1..=2).contains(&s.theme)
                     && (1.0..=1.8).contains(&s.frame.zoom)
                     && s.frame.x.abs() <= 150.0
@@ -109,15 +111,19 @@ pub async fn get(
     Path(key): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     blocking(move || {
-        let project = require_project(&state, &key.to_string())?;
+        let project = if key.is_nil() {
+            None
+        } else {
+            Some(require_project(&state, &key.to_string())?)
+        };
         let library = state
             .projects
             .artwork(&scope(&state, key))
             .map_err(repo_error)?
             .unwrap_or_default();
         let episodes: Vec<_> = project
-            .book_series
             .iter()
+            .filter_map(|p| p.book_series.as_ref())
             .flat_map(|book| book.episodes.iter())
             .filter_map(|episode| episode.project_id.as_ref())
             .collect();
@@ -144,29 +150,34 @@ pub async fn save(
     Json(mut library): Json<Library>,
 ) -> Result<Response, ApiError> {
     blocking(move || {
-        let project = require_project(&state, &key.to_string())?;
-        if project.book_series.is_some() || !project.is_playlist {
-            let streams: HashSet<_> = project
-                .book_series
-                .iter()
-                .flat_map(|book| book.episodes.iter())
-                .filter_map(|episode| episode.project_id.as_deref())
-                .collect();
-            library
-                .streams
-                .retain(|id, _| *id == key || streams.contains(id.to_string().as_str()));
+        if key.is_nil() {
+            library.cover = None;
+            library.streams.clear();
         } else {
-            let streams: HashSet<_> = state
-                .projects
-                .list()
-                .map_err(repo_error)?
-                .into_iter()
-                .filter(|item| item.series_parent_id.as_deref() == Some(project.id.as_str()))
-                .map(|item| item.id)
-                .collect();
-            library
-                .streams
-                .retain(|id, _| streams.contains(&id.to_string()));
+            let project = require_project(&state, &key.to_string())?;
+            if project.book_series.is_some() || !project.is_playlist {
+                let streams: HashSet<_> = project
+                    .book_series
+                    .iter()
+                    .flat_map(|book| book.episodes.iter())
+                    .filter_map(|episode| episode.project_id.as_deref())
+                    .collect();
+                library
+                    .streams
+                    .retain(|id, _| *id == key || streams.contains(id.to_string().as_str()));
+            } else {
+                let streams: HashSet<_> = state
+                    .projects
+                    .list()
+                    .map_err(repo_error)?
+                    .into_iter()
+                    .filter(|item| item.series_parent_id.as_deref() == Some(project.id.as_str()))
+                    .map(|item| item.id)
+                    .collect();
+                library
+                    .streams
+                    .retain(|id, _| streams.contains(&id.to_string()));
+            }
         }
         let prefix = scope(&state, key);
         let previous = state
@@ -227,7 +238,9 @@ pub async fn upload(
     }
     let kind = mime(&bytes)?;
     blocking(move || {
-        require_project(&state, &key.to_string())?;
+        if !key.is_nil() {
+            require_project(&state, &key.to_string())?;
+        }
         // Retrying an interrupted import reuses its objects within this account and book.
         let mut digest = Sha256::new();
         digest.update(scope(&state, key));
@@ -307,4 +320,54 @@ mod tests {
         assert!(!lib.valid());
         assert!(mime(b"<svg>").is_err());
     }
+}
+
+// Copy once into independent account storage, so deleting the original playlist
+// cannot remove the shared cutouts. Retain IDs to preserve existing chapter pins.
+pub async fn use_for_account(
+    State(state): State<AppState>,
+    Path(key): Path<Uuid>,
+    Json(_): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    blocking(move || {
+        require_project(&state, &key.to_string())?;
+        let target = scope(&state, Uuid::nil());
+        let src = scope(&state, key);
+        if state
+            .projects
+            .artwork(&target)
+            .map_err(repo_error)?
+            .is_some()
+        {
+            return Ok(conflict());
+        }
+        let mut pool = state
+            .projects
+            .artwork(&src)
+            .map_err(repo_error)?
+            .filter(|p| !p.photos.is_empty())
+            .ok_or_else(|| repo_error("This playlist has no saved portraits.".into()))?;
+        pool.streams.clear();
+        pool.cover = None;
+        pool.revision = 1;
+        for photo in &pool.photos {
+            let bytes = state
+                .asset_storage
+                .load_art(&src, photo.id)
+                .map_err(repo_error)?;
+            state
+                .asset_storage
+                .store_art(&target, photo.id, mime(&bytes)?, &bytes)
+                .map_err(repo_error)?;
+        }
+        if !state
+            .projects
+            .save_artwork(&target, &pool)
+            .map_err(repo_error)?
+        {
+            return Ok(conflict());
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
 }

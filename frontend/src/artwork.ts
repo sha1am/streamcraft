@@ -3,7 +3,7 @@ import { naturalFrame, readImage, type Framing } from './coverCard'
 import type { Project } from './types'
 
 type Photo = { id: string; name: string; preview: string }
-type Settings = { pose: number; frame: Framing; theme: number; layout?: 'cover' | 'cards' }
+type Settings = { pose: number; photoId?: string | null; frame: Framing; theme: number; layout?: 'cover' | 'cards' }
 type Library = {
   revision: number; photos: Photo[]; cover: Photo | null; active?: number[] | null
   streams: Record<string, Settings>
@@ -84,8 +84,13 @@ async function upload(url: string, file: File): Promise<Photo> {
 // Coalesce rapid slider changes while a previous revision is in flight.
 const writes = new Map<string, Promise<void>>()
 
-export function useArtwork(project: Project, enabled: boolean) {
-  const key = project.seriesParentId || project.id
+const accountKey = '00000000-0000-0000-0000-000000000000'
+const poolUrl = '/api/artwork/' + accountKey
+
+export function useArtwork(project: Project | null, enabled: boolean) {
+  const key = project?.seriesParentId || project?.id || accountKey
+  const streamId = project?.id || accountKey
+  const [account, setAccount] = useState<Library>()
   const url = '/api/artwork/' + key
   const [workspace, setWorkspace] = useState<Workspace>()
   const [legacy, setLegacy] = useState<Legacy>()
@@ -97,21 +102,30 @@ export function useArtwork(project: Project, enabled: boolean) {
   const revision = useRef(0)
   const savedPhotos = useRef(new Set<string>())
   const files = workspace?.library
-  const settings = files?.streams[project.id] ?? defaults
-  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project.seriesEpisodeId && !project.selectedConceptId)
+  const stored = files?.streams[streamId] ?? defaults
+  const poseId = stored.photoId ?? files?.photos[stored.pose]?.id
+  const settings = account && stored.pose >= 0 ? {
+    ...stored, pose: account.photos.findIndex(photo => photo.id === poseId),
+  } : stored
+  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project?.seriesEpisodeId && !project.selectedConceptId)
 
   useEffect(() => {
     if (!enabled) return
     let current = true
     async function load() {
       await writes.get(url)
-      const result = await request<Workspace>(url)
+      await writes.get(poolUrl)
+      const [result, pool] = await Promise.all([
+        request<Workspace>(url),
+        key === accountKey ? undefined : request<Workspace>(poolUrl),
+      ])
       if (!current) return
       revision.current = result.library.revision
       savedPhotos.current = new Set([...result.library.photos, result.library.cover].map(photo => photo?.id ?? ''))
+      setAccount(pool?.library.revision ? pool.library : undefined)
       setWorkspace(result)
       setError('')
-      if (!result.library.revision) {
+      if (key !== accountKey && !pool?.library.revision && !result.library.revision) {
         const local = await legacyFiles(key).catch(() => undefined)
         const old = local ?? { photos: [], cover: null }
         if (current && (old.photos.length || old.cover || Object.keys(legacySettings([key, ...result.episodes], old)).length)) setLegacy(old)
@@ -145,6 +159,7 @@ export function useArtwork(project: Project, enabled: boolean) {
         })
         savedPhotos.current = new Set([...data.photos, data.cover].map(photo => photo?.id ?? ''))
       }
+      setWorkspace(current => current && ({ ...current, library: { ...current.library, revision: revision.current } }))
       setLegacy(undefined)
     }
     const write = run().catch(e => {
@@ -159,7 +174,9 @@ export function useArtwork(project: Project, enabled: boolean) {
 
   function adjust(changes: Partial<Settings>) {
     if (!files || progress) return
-    save({ ...files, streams: { ...files.streams, [project.id]: { ...settings, ...changes } } })
+    const next = { ...settings, ...changes }
+    next.photoId = (account ?? files).photos[next.pose]?.id ?? null
+    save({ ...files, streams: { ...files.streams, [streamId]: next } })
   }
 
   async function changeFiles(kind: 'photos' | 'cover' | 'import', input: File[], append = false) {
@@ -200,9 +217,10 @@ export function useArtwork(project: Project, enabled: boolean) {
   }
 
   return {
-    files, settings, useCover, adjust, save, changeFiles, saving, progress, error, legacy,
+    files: files && account ? { ...files, photos: account.photos, active: account.active } : files,
+    shared: Boolean(account), settings, useCover, adjust, save, changeFiles, saving, progress, error, legacy,
     authenticated: workspace?.authenticated,
-    photoUrl: (photo: Photo) => url + '/files/' + photo.id,
+    photoUrl: (photo: Photo) => (account && photo !== files?.cover ? poolUrl : url) + '/files/' + photo.id,
     reload() { setWorkspace(undefined); setLegacy(undefined); setError(''); setAttempt(n => n + 1) },
   }
 }

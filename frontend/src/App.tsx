@@ -30,6 +30,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { AccountSettings } from './AccountSettings'
+import { ReviewVideo, ReadyVideo } from './VideoReview'
 import { api } from './api'
 import { EpisodeNavigation, PlaylistWorkspace } from './Playlist'
 import { groupPlaylists, matchesEpisode, type Playlist } from './playlists'
@@ -138,7 +140,18 @@ function App() {
     return () => { if (saveTimer.current) clearTimeout(saveTimer.current) }
   }, [activeProject])
 
-  function openProject(project: Project, nextSection: WorkspaceSection = 'brief') {
+  function onSaved(saved: Project) {
+    setProjects(items => sortProjects(items.map(p => p.id === saved.id ? saved : p)))
+    if (activeRef.current?.id !== saved.id) return
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    savedFingerprint.current = JSON.stringify(saved)
+    setActiveProject(saved)
+    setSaveStatus('saved')
+    setSection('review')
+  }
+
+  function openProject(project: Project, nextSection: WorkspaceSection = project.seriesParentId && project.contentType === 'Livestream' ? 'review' : 'brief') {
+    if (project.approved) nextSection = 'review'
     if (activeProject?.id === project.id) {
       setSection(nextSection)
       setView('dashboard')
@@ -160,9 +173,9 @@ function App() {
     if (saveTimer.current) clearTimeout(saveTimer.current)
     void api.updateProject(project).then((saved) => {
       setProjects((items) => sortProjects(items.map((item) => item.id === saved.id ? saved : item)))
-      setSaveStatus('saved')
+      if (activeRef.current?.id === project.id) setSaveStatus('saved')
     }).catch((error: unknown) => {
-      setSaveStatus('error')
+      if (activeRef.current?.id === project.id) setSaveStatus('error')
       setNotice({ message: error instanceof Error ? error.message : 'Save failed while leaving the project. Reopen it and retry.', kind: 'error' })
     })
   }
@@ -188,17 +201,22 @@ function App() {
     }
   }
 
-  async function uploadBook(file: File) {
+  async function uploadBook(file: File, prompt: string) {
     setBusy('upload')
     setNotice(null)
     try {
-      const project = await api.uploadBookSeries(file)
-      setProjects((items) => sortProjects([project, ...items]))
+      const project = await api.uploadBookSeries(file, prompt)
       setShowCreate(false)
+      try {
+        setProjects(sortProjects(await api.listProjects()))
+      } catch {
+        setNotice({ message: 'The playlist was saved. Refresh to load its videos.', kind: 'error' })
+        return
+      }
       openProject(project)
-      setNotice({ message: `${project.bookSeries?.episodes.length ?? 0} episode outlines detected. Review them before adding livestreams to your playlist.`, kind: 'success' })
+      setNotice({ message: `${project.bookSeries?.episodes.length ?? 0} video drafts created. Open a video to review its title, description and thumbnail.`, kind: 'success' })
     } catch (error) {
-      setNotice({ message: error instanceof Error ? error.message : 'Could not process that book.', kind: 'error' })
+      setNotice({ message: error instanceof Error ? error.message : 'Could not process that material.', kind: 'error' })
     } finally {
       setBusy('')
     }
@@ -228,6 +246,8 @@ function App() {
   }
 
   function updateProject(nextProject: Project) {
+    if (JSON.stringify(nextProject) !== savedFingerprint.current) setSaveStatus('saving')
+    else setSaveStatus('saved')
     setActiveProject(nextProject)
     setProjects((items) => sortProjects(items.map((item) => item.id === nextProject.id ? nextProject : item)))
   }
@@ -461,6 +481,9 @@ function App() {
           <button className={`nav-button ${view === 'projects' ? 'active' : ''}`} onClick={() => leaveProject('projects')}>
             <FolderOpen size={17} /> <span>Projects</span><span className="nav-count">{playlists.length || ''}</span>
           </button>
+          <button aria-label="Settings" className={`nav-button settings-nav ${view === 'settings' ? 'active' : ''}`} onClick={() => leaveProject('settings')}>
+            <Settings2 size={17} /><span>Settings</span>
+          </button>
         </nav>
         <div className="sidebar-project-head"><span className="side-label">RECENT PROJECTS</span><button className="icon-button mini" onClick={() => setShowCreate(true)} aria-label="Create a project"><Plus size={15} /></button></div>
         <div className="sidebar-project-list">
@@ -473,9 +496,6 @@ function App() {
         </div>
         <div className="sidebar-bottom">
           <div className="provider-mini"><span className="provider-dot ready" /><div><b>Livestream thumbnails</b><span>Built-in · PNG / JPEG</span></div></div>
-          <button className={`nav-button settings-nav ${view === 'settings' ? 'active' : ''}`} onClick={() => leaveProject('settings')}>
-            <Settings2 size={17} /><span>Settings</span>
-          </button>
           <div className="sidebar-footnote">A quieter way to make<br />something worth watching.</div>
         </div>
       </aside>
@@ -495,6 +515,7 @@ function App() {
             onSection={setSection}
             onBack={() => leaveProject('projects')}
             onRename={() => void renameProject(activeProject)}
+            onSaved={onSaved}
             onUpdate={updateProject}
             onAction={runProjectAction}
             onGenerateImage={generateImage}
@@ -509,7 +530,7 @@ function App() {
             onOpenEpisode={openProject}
           />
         ) : view === 'settings' ? (
-          <SettingsPage settings={settings} onRefresh={() => { setLoading(true); void load() }} busy={loading} />
+          <SettingsPage playlists={playlists} settings={settings} onRefresh={() => { setLoading(true); void load() }} busy={loading} />
         ) : view === 'projects' ? (
           <ProjectsPage
             projects={filteredProjects}
@@ -533,7 +554,7 @@ function App() {
           />
         )}
       </main>
-      {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type) => void createProject(name, type)} onUploadBook={(file) => void uploadBook(file)} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
+      {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type) => void createProject(name, type)} onUploadBook={(file, prompt) => void uploadBook(file, prompt)} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
     </div>
   )
 }
@@ -591,7 +612,7 @@ function ProjectsPage({ projects, search, onSearch, onCreate, onOpen, onRename, 
 
 function PlaylistCover({ project }: { project: Project }) {
   const [failed, setFailed] = useState(false)
-  return failed ? <ProjectMark type={project.contentType} /> :
+  return failed || project.bookSeries?.sourceFormat === 'Text' ? <ProjectMark type={project.contentType} /> :
     <img className="playlist-cover" src={'/api/projects/' + project.id + '/series/cover'} alt="" onError={() => setFailed(true)} />
 }
 
@@ -618,10 +639,11 @@ function ProjectList({ featured, projects, onOpen, onRename, onDuplicate, onDele
   </div>
 }
 
-function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }: { onClose: () => void; onCreate: (name: string, type: ContentType) => void; onUploadBook: (file: File) => void; busy: boolean; uploading: boolean }) {
+function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }: { onClose: () => void; onCreate: (name: string, type: ContentType) => void; onUploadBook: (file: File, prompt: string) => void; busy: boolean; uploading: boolean }) {
   const [name, setName] = useState('')
   const [type, setType] = useState<ContentType>('Livestream')
   const [mode, setMode] = useState<'project' | 'book'>('book')
+  const [prompt, setPrompt] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [error, setError] = useState('')
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -632,18 +654,20 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
   }
   function submitBook(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!file) { setError('Choose a PDF or EPUB file first.'); return }
+    if (busy) return
+    if (!file) { setError('Choose a book or notes first.'); return }
     if (file.size > 30 * 1024 * 1024) { setError('Choose a book file that is 30 MB or smaller.'); return }
-    onUploadBook(file)
+    if (/\.(txt|md)$/i.test(file.name) && file.size > 200000) { setError('Choose notes up to 200 KB.'); return }
+    onUploadBook(file, prompt)
   }
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-title">
         <div className="modal-top"><span className="modal-icon"><Plus size={19} /></span><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={17} /></button></div>
         <div className="eyebrow">NEW PROJECT</div><h2 id="create-title">Create a playlist</h2>
-        <p className="modal-intro">{mode === 'book' ? 'Upload a book to plan a preface and a livestream for each chapter.' : 'Choose a format, then add the episodes in order.'}</p>
+        <p className="modal-intro">{mode === 'book' ? 'Turn a book or notes into livestreams with titles, descriptions and thumbnails.' : 'Choose a format, then add the episodes in order.'}</p>
         <div className="create-mode-switch">
-          <button className={mode === 'book' ? 'active' : ''} onClick={() => { setMode('book'); setError('') }} type="button">Book reading</button>
+          <button className={mode === 'book' ? 'active' : ''} onClick={() => { setMode('book'); setError('') }} type="button">Book or notes</button>
           <button className={mode === 'project' ? 'active' : ''} onClick={() => { setMode('project'); setError('') }} type="button">Custom playlist</button>
         </div>
         {mode === 'project' ? <form onSubmit={submit}>
@@ -658,24 +682,26 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
           {error && <div className="field-error">{error}</div>}
           <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />} Create playlist <ArrowRight size={15} /></button></div>
         </form> : <form onSubmit={submitBook}>
-          <label className="field-label" htmlFor="book-upload">Book file <span>PDF or EPUB · up to 30 MB</span></label>
+          <label className="field-label" htmlFor="book-upload">Material <span>PDF / EPUB · 30 MB &nbsp; TXT / MD · 200 KB</span></label>
           <label className={`book-upload-drop ${file ? 'has-file' : ''}`} htmlFor="book-upload">
             <span className="book-upload-icon"><BookOpen size={20} /></span>
-            <b>{file?.name || 'Choose a book file'}</b>
-            <small>{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · ready to process` : 'Text based PDFs and EPUBs work best'}</small>
-            <input id="book-upload" type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError('') }} />
+            <b>{file?.name || 'Choose a file'}</b>
+            <small>{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · ready to process` : 'Use searchable text with headings'}</small>
+            <input id="book-upload" type="file" accept=".pdf,.epub,.txt,.md,application/pdf,application/epub+zip" onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError('') }} />
           </label>
-          <div className="book-upload-note"><FileText size={14} /><span>We extract the book title, author, and chapter headings. You can review the chapter plan before creating episodes.</span></div>
+          <label className="field-label type-field-label" htmlFor="series-prompt">How should the series be split? <span>Optional</span></label>
+          <textarea id="series-prompt" className="text-area" rows={3} maxLength={1200} value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder="Start with the preface, then one video per chapter. Keep descriptions short." />
+          <div className="book-upload-note"><FileText size={14} /><span>The free planner uses headings and simple rules. Try “skip the intro”, “two chapters per video” or “make five videos”.</span></div>
           {error && <div className="field-error">{error}</div>}
-          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit" disabled={busy || !file}>{uploading ? <LoaderCircle size={16} className="spin" /> : <BookOpen size={16} />} {uploading ? 'Reading book…' : 'Continue to episode plan'} <ArrowRight size={15} /></button></div>
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit" disabled={busy || !file}>{uploading ? <LoaderCircle size={16} className="spin" /> : <BookOpen size={16} />} {uploading ? 'Preparing drafts…' : 'Create video drafts'} <ArrowRight size={15} /></button></div>
         </form>}
       </div>
     </div>
   )
 }
 
-function ProjectWorkspace({ project, playlist, onAddEpisode, onDeleteEpisode, section, saveStatus, busy, settings, onSection, onBack, onRename, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onCopy, onExport, onDownloadThumbnail, onSettings, allProjects, onCreateEpisodes, onOpenEpisode }: {
-  playlist?: Playlist; onAddEpisode: (name: string) => void; onDeleteEpisode: (project: Project) => void
+function ProjectWorkspace({ project, onSaved, playlist, onAddEpisode, onDeleteEpisode, section, saveStatus, busy, settings, onSection, onBack, onRename, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onCopy, onExport, onDownloadThumbnail, onSettings, allProjects, onCreateEpisodes, onOpenEpisode }: {
+  onSaved: (saved: Project) => void; playlist?: Playlist; onAddEpisode: (name: string) => void; onDeleteEpisode: (project: Project) => void
   project: Project; section: WorkspaceSection; saveStatus: SaveStatus; busy: string; settings: ProviderSettings | null
   allProjects: Project[]; onCreateEpisodes: () => Promise<void>; onOpenEpisode: (project: Project, section?: WorkspaceSection) => void
   onSection: (section: WorkspaceSection) => void; onBack: () => void; onRename: () => void; onUpdate: (project: Project) => void
@@ -684,24 +710,29 @@ function ProjectWorkspace({ project, playlist, onAddEpisode, onDeleteEpisode, se
 }) {
   const parent = project.seriesParentId && playlist?.root.id === project.seriesParentId ? playlist.root : null
   const book = parent?.bookSeries?.title ?? ''
+  const layout = { notes: parent?.bookSeries?.sourceFormat === 'Text', index: playlist?.items.findIndex(p => p.id === project.id) ?? 0 }
+  const reviewable = Boolean(parent && project.contentType === 'Livestream')
   const isPlaylist = Boolean(project.bookSeries || project.isPlaylist)
   const [planning, setPlanning] = useState(false)
   const showPlan = Boolean(project.bookSeries && (planning || !playlist?.items.length))
   return (
     <div className="page workspace-page">
       <div className="workspace-breadcrumb"><button onClick={onBack}><ArrowLeft size={15} /> Projects</button>{parent && <><ChevronRight size={14}/><button className="back-playlist" onClick={() => onOpenEpisode(parent)} title={parent.name}>{parent.name}</button></>}<ChevronRight size={14} /><span>{project.name}</span><span className={`save-state save-${saveStatus}`}>{saveStatus === 'saved' ? <><CheckCircle2 size={13} /> Saved</> : saveStatus === 'saving' ? <><LoaderCircle size={13} className="spin" /> Saving</> : <><CircleHelp size={13} /> Save error</>}</span></div>
-      <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{isPlaylist ? (playlist?.label ?? project.contentType).toUpperCase() + ' PLAYLIST' : project.contentType.toUpperCase() + ' EPISODE'}</div><h1>{project.name} <button className="inline-icon-button" onClick={onRename} aria-label={isPlaylist ? "Rename playlist" : "Rename episode"}><Pencil size={16} /></button></h1></div>{!isPlaylist && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}</header>
+      <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{isPlaylist ? (playlist?.label ?? project.contentType).toUpperCase() + ' PLAYLIST' : project.contentType.toUpperCase() + ' EPISODE'}</div><h1>{project.name} {!project.approved && <button className="inline-icon-button" onClick={onRename} aria-label={isPlaylist ? "Rename playlist" : "Rename episode"}><Pencil size={16} /></button>}</h1></div>{!isPlaylist && !project.approved && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}</header>
       {parent && playlist && <EpisodeNavigation playlist={playlist} project={project} open={onOpenEpisode} section={section} />}
       {showPlan && Boolean(playlist?.items.length) && <button className="text-button" onClick={() => setPlanning(false)}><ArrowLeft size={15}/> Back to playlist</button>}
       {isPlaylist && playlist && !showPlan ? <PlaylistWorkspace playlist={playlist} open={onOpenEpisode} busy={Boolean(busy)} onPlan={() => setPlanning(true)} onAdd={onAddEpisode} onDelete={onDeleteEpisode} /> :
+        project.approved ? <ReadyVideo project={project} onSaved={onSaved} onCopy={onCopy} /> :
         project.bookSeries ? <BookSeriesWorkspace key={project.id} project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
         <nav className="workflow-nav" aria-label="Project workflow">
+          {reviewable && <button className={'workflow-tab ' + (section === 'review' ? 'active' : '')} onClick={() => onSection('review')}><CheckCircle2 size={16}/> Review video</button>}
           {workflow.map(({ id, label, icon: Icon }, index) => <button key={id} className={`workflow-tab ${section === id ? 'active' : ''} ${index < workflow.findIndex((item) => item.id === section) ? 'complete' : ''}`} onClick={() => onSection(id)}><span className="workflow-index">{index < workflow.findIndex((item) => item.id === section) ? <Check size={13} /> : `0${index + 1}`}</span><Icon size={16} /><span>{label}</span><ChevronRight size={13} className="tab-chevron" /></button>)}
         </nav>
+        {section === 'review' && <ReviewVideo {...layout} project={project} onUpdate={onUpdate} onSaved={onSaved} saved={saveStatus === 'saved' && !busy} onEdit={() => onSection('thumbnail')}><LivestreamCard project={project} book={book} /></ReviewVideo>}
         {section === 'brief' && <BriefSection project={project} onUpdate={onUpdate} onNext={() => onSection('content')} />}
         {section === 'content' && <ContentSection project={project} busy={busy} onUpdate={onUpdate} onAction={onAction} onCopy={onCopy} onNext={() => onSection('thumbnail')} />}
-        {section === 'thumbnail' && <ThumbnailSection key={project.id} book={book} project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
-        {section === 'export' && <ExportSection key={project.id} book={book} project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
+        {section === 'thumbnail' && <ThumbnailSection {...layout} key={project.id} book={book} project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection(reviewable ? 'review' : 'export')} reviewable={reviewable} />}
+        {section === 'export' && <ExportSection {...layout} key={project.id} book={book} project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
       </>}
       <div className="workspace-footnote"><span className="footnote-mark">SC</span><span>Your work saves as you go.</span><span className="footnote-spacer" />{isPlaylist ? <button onClick={onBack}>Back to projects</button> : parent ? <button onClick={() => onOpenEpisode(parent)}>Back to playlist</button> : <button onClick={() => onSection('brief')}>Back to brief</button>}<span>·</span><span>Autosave is {saveStatus === 'saved' ? 'up to date' : saveStatus === 'saving' ? 'in progress' : 'paused'}</span></div>
     </div>
@@ -895,8 +926,8 @@ function LivestreamCard({ project, book }: { project: Project; book: string }) {
   </>
 }
 
-function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onSettings, onNext }: {
-  book: string; project: Project; busy: string; settings: ProviderSettings | null; onUpdate: (project: Project) => void
+function ThumbnailSection({ index, notes, reviewable, book, project, busy, settings, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onSettings, onNext }: {
+  reviewable: boolean; index: number; notes: boolean; book: string; project: Project; busy: string; settings: ProviderSettings | null; onUpdate: (project: Project) => void
   onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
   onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onSettings: () => void; onNext: () => void
 }) {
@@ -921,7 +952,7 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
         <button aria-pressed={!useCover} onClick={() => chooseLayout(false)}>Title cards</button>
       </div>}
       {live && <ArtworkStatus art={art} />}
-      {useCover ? <CoverStudio project={project} art={art} edit /> : <>
+      {useCover ? <CoverStudio index={index} notes={notes} project={project} art={art} edit /> : <>
       {!live && <div className="provider-note">These concepts are prompts for image generation.</div>}
       {selected ? <div className="thumbnail-workspace">
         <div className="thumbnail-main-column">
@@ -946,7 +977,7 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
       {project.versions.length > 0 && <div className="version-review"><div className="version-review-head"><div><div className="eyebrow">GENERATED VERSIONS</div><h3>Compare and choose a final.</h3></div><span>{String(project.versions.length).padStart(2, '0')} saved</span></div><div className="version-grid">{project.versions.map((version, index) => <article className={`version-card ${project.selectedThumbnailVersionId === version.id ? 'is-final' : ''}`} key={version.id}><div className="version-image"><img src={version.imageUrlOrStorageKey} alt={`Thumbnail version ${index + 1}`} /><span>V{String(index + 1).padStart(2, '0')}</span></div><div className="version-card-footer"><div><b>{project.concepts.find((concept) => concept.id === version.conceptId)?.name || 'Thumbnail direction'}</b><small>{relativeTime(version.createdAt)}</small></div><div className="version-actions"><button className={`text-button ${project.selectedThumbnailVersionId === version.id ? 'final-tag' : ''}`} onClick={() => void onSelectVersion(version.id)} disabled={busy === 'select-version'}>{project.selectedThumbnailVersionId === version.id ? <><Check size={13} /> Final</> : 'Set as final'}</button><button className="icon-button danger-icon" onClick={() => void onDeleteVersion(version.id)} aria-label={`Delete thumbnail version ${index + 1}`} title="Delete version"><Trash2 size={13} /></button></div></div><details className="version-prompt"><summary>Prompt & settings</summary><p>{version.prompt}</p><code>{version.generationSettings}</code></details></article>)}</div></div>}
       {(!live || settings?.imageProviderConfigured) && <div className="refinement-card"><div className="refinement-copy"><div className="eyebrow">REFINE THE DIRECTION</div><h3>What would you change?</h3><p>Your instruction is saved with the project and ready for the provider adapter.</p></div><textarea className="text-area refinement-input" rows={2} value={project.refinementInstruction} placeholder="Make the object larger, simplify the background, shift the light warmer…" onChange={(event) => onUpdate({ ...project, refinementInstruction: event.target.value })} /><div className="refinement-actions"><span><CircleHelp size={14} /> Refinement text is saved; generation is not available yet.</span><button className="button button-disabled" onClick={() => void onGenerateImage(selected.id, project.refinementInstruction)} disabled={!settings?.imageProviderConfigured || busy === 'image'} title="Connect a server-side image provider in Settings to generate an image.">{busy === 'image' ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Generate image <span className="required-label">Provider required</span></button></div></div>}
       </>}
-      <SectionFooter label="Next: export" onNext={onNext} />
+      <SectionFooter label={reviewable ? "Review video" : "Next: export"} onNext={onNext} />
     </section>
   )
 }
@@ -960,8 +991,8 @@ function ConceptArtwork({ concept, index }: { concept: Project['concepts'][numbe
   </div>
 }
 
-function ExportSection({ book, project, settings, onCopy, onExport, onDownloadThumbnail, onSettings }: {
-  book: string; project: Project; settings: ProviderSettings | null; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
+function ExportSection({ index, notes, book, project, settings, onCopy, onExport, onDownloadThumbnail, onSettings }: {
+  index: number; notes: boolean; book: string; project: Project; settings: ProviderSettings | null; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
 }) {
   const finalVersion = project.versions.find((version) => version.id === project.selectedThumbnailVersionId)
   const useCard = project.contentType === 'Livestream' && !finalVersion
@@ -978,7 +1009,7 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
               <div><div className="eyebrow">LIVESTREAM THUMBNAIL</div><h3>{useCover ? 'Cover & portrait' : 'Title card'}</h3></div>
               <span className="export-status ready">1280 × 720</span>
             </div>
-            {useCover ? <CoverStudio project={project} art={art} /> : <LivestreamCard project={project} book={book} />}
+            {useCover ? <CoverStudio index={index} notes={notes} project={project} art={art} /> : <LivestreamCard project={project} book={book} />}
           </div> : <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>}
           <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div>{project.content.pinnedComment && <div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div>}</div>
         </div>
@@ -988,11 +1019,13 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
   )
 }
 
-function SettingsPage({ settings, onRefresh, busy }: { settings: ProviderSettings | null; onRefresh: () => void; busy: boolean }) {
+function SettingsPage({ playlists, settings, onRefresh, busy }: { playlists: Playlist[]; settings: ProviderSettings | null; onRefresh: () => void; busy: boolean }) {
   return (
     <div className="page settings-page">
       <div className="page-topline"><span className="eyebrow">WORKSPACE / SETTINGS</span></div>
-      <div className="settings-heading"><div><h1>Settings</h1><p>Provider and storage status for this Streamcraft workspace.</p></div><button className="button button-secondary" onClick={onRefresh} disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Refresh status</button></div>
+      <div className="settings-heading"><div><h1>Settings</h1><p>Manage account cutouts and where finalized thumbnails are saved.</p></div><button className="button button-secondary" onClick={onRefresh} disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Refresh status</button></div>
+      <div className="settings-section-label"><span className="eyebrow">THUMBNAIL SETTINGS</span></div>
+      <AccountSettings playlists={playlists} />
       <div className="settings-section-label"><span className="eyebrow">GENERATIVE PROVIDERS</span><span>Server-side configuration</span></div>
       <div className="settings-card"><div className="settings-icon text-provider-icon"><Sparkles size={18} /></div><div className="settings-card-main"><div className="settings-card-head"><div><h3>Text suggestions</h3><p>Content ideas and thumbnail direction starters.</p></div><span className="status-chip status-demo">Development mode</span></div><div className="settings-detail-row"><span>Current provider</span><b>{settings?.textProvider || 'Local development suggestions'}</b></div><div className="provider-explainer">This provider uses local rules to create editable starting points. It does not call an AI model and its output is labeled in the workspace.</div></div></div>
       <div className="settings-card"><div className="settings-icon image-provider-icon"><ImageIcon size={18} /></div><div className="settings-card-main"><div className="settings-card-head"><div><h3>AI image generation</h3><p>Book covers, portraits and title cards work without an AI provider.</p></div><span className="status-chip status-demo">{settings?.imageProviderConfigured ? 'Connected' : 'Optional'}</span></div><div className="provider-explainer image-explainer">{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</div><div className="env-block"><span className="eyebrow">SERVER ENVIRONMENT VARIABLES</span>{(settings?.missingEnvironmentVariables.length ? settings.missingEnvironmentVariables : ['STREAMCRAFT_IMAGE_PROVIDER_URL', 'STREAMCRAFT_IMAGE_PROVIDER_KEY']).map((name) => <code key={name}>{name}</code>)}</div><p className="settings-security"><CheckCircle2 size={15} /> Provider credentials belong on the Rust server. They are never entered into this browser.</p></div></div>

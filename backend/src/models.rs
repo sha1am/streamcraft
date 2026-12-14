@@ -68,6 +68,10 @@ pub struct BookEpisodePlan {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookSeries {
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
     pub title: String,
     pub author: String,
     pub source_filename: String,
@@ -78,7 +82,17 @@ pub struct BookSeries {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ApprovedVideo {
+    pub id: String,
+    pub filename: String,
+    pub approved_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
+    #[serde(default)]
+    pub approved: Option<ApprovedVideo>,
     pub id: String,
     pub name: String,
     pub content_type: String,

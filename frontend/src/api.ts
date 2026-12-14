@@ -18,9 +18,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean }>('/health'),
   settings: () => request<ProviderSettings>('/settings'),
-  uploadBookSeries: async (file: File) => {
+  uploadBookSeries: async (file: File, prompt: string) => {
     const form = new FormData()
     form.append('file', file)
+    form.append('prompt', prompt)
     const response = await fetch(`${API_BASE}/book-series`, { method: 'POST', body: form })
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string }
@@ -28,6 +29,16 @@ export const api = {
     }
     return response.json() as Promise<Project>
   },
+  async approve(project: Project, png: Blob): Promise<Project> {
+    const form = new FormData()
+    form.append('thumbnail', png, 'thumbnail.png')
+    form.append('updatedAt', String(project.updatedAt))
+    form.append('copy', JSON.stringify([project.content.selectedTitle, project.content.description]))
+    const response = await fetch(API_BASE + '/projects/' + project.id + '/approval', { method: 'POST', body: form })
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not save approval.')
+    return response.json()
+  },
+  reopen: (id: string) => request<Project>('/projects/' + id + '/approval', { method: 'DELETE' }),
   previewSeries: (id: string) =>
     request<NonNullable<Project['bookSeries']>>(`/projects/${id}/series/preview`, { method: 'POST' }),
   createSeriesEpisodes: (id: string) =>

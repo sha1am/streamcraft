@@ -38,11 +38,13 @@ export function PlaylistWorkspace({ playlist, open, onAdd, onDelete, onPlan, bus
   }
   return <section className="playlist-workspace">
     <div className="playlist-summary">
-      {book && !coverFailed ? <img src={'/api/projects/' + root.id + '/series/cover'} alt="" onError={() => setCoverFailed(true)} /> :
+      {book && book.sourceFormat !== "Text" && !coverFailed ? <img src={'/api/projects/' + root.id + '/series/cover'} alt="" onError={() => setCoverFailed(true)} /> :
         <span className="playlist-icon">{book ? <BookOpen /> : <Layers3 />}</span>}
       <div>
         <div className="eyebrow">{book ? 'READING ORDER' : 'PLAYLIST'}</div>
         <h2>{items.length} {items.length === 1 ? 'episode' : 'episodes'}</h2>
+        <p>{items.filter(item=>item.approved).length} finalized</p>
+        {book?.prompt && <p className="series-prompt">{book.prompt}</p>}
         {book && <p>{[book.author, book.sourceFormat, pending ? pending + ' in the chapter plan' : ''].filter(Boolean).join(' · ')}</p>}
       </div>
       {book && <button className="button button-secondary" onClick={onPlan}><BookOpen size={15}/> Chapter plan</button>}
@@ -63,12 +65,12 @@ export function PlaylistWorkspace({ playlist, open, onAdd, onDelete, onPlan, bus
         return <li key={item.id}>
           <button className="entry-open" aria-label={'Open episode ' + title} onClick={() => open(item)}>
             <span className="entry-number">{String(index + 1).padStart(2,'0')}</span>
-            <span><strong>{title}</strong><small>{plan?.sections?.join(' · ') || item.content.description || item.brief.summary || item.contentType}</small></span>
+            <span><strong>{title}</strong>{item.contentType === 'Livestream' && <span className={'video-status' + (item.approved ? ' finalized' : '')}>{item.approved ? 'Ready to copy' : 'Review'}</span>}<small>{plan?.sections?.join(' · ') || item.content.description || item.brief.summary || item.contentType}</small></span>
             <ChevronRight size={16}/>
           </button>
           <div className="row-actions">
-            <button className="icon-button" aria-label={'Thumbnail for ' + title} title="Thumbnail studio" onClick={() => open(item,'thumbnail')}><ImageIcon size={16}/></button>
-            <button className="icon-button" aria-label={'Export ' + title} title="Export" onClick={() => open(item,'export')}><Download size={16}/></button>
+            {!item.approved && <><button className="icon-button" aria-label={'Thumbnail for ' + title} title="Thumbnail studio" onClick={() => open(item,'thumbnail')}><ImageIcon size={16}/></button>
+            <button className="icon-button" aria-label={'Export ' + title} title="Export" onClick={() => open(item,'export')}><Download size={16}/></button></>}
             <button className="icon-button danger-icon" aria-label={'Delete episode ' + title} title="Delete episode" onClick={() => onDelete(item)}><Trash2 size={15}/></button>
           </div>
         </li>

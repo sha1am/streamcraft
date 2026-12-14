@@ -1,6 +1,8 @@
+mod approval;
 mod artwork;
 mod book_ingest;
 mod livestream;
+mod planning;
 use livestream::Reading;
 mod models;
 mod providers;
@@ -231,6 +233,7 @@ async fn create_project(
     }
     let timestamp = now();
     let project = Project {
+        approved: None,
         id: Uuid::new_v4().to_string(),
         name: name.into(),
         content_type: input.content_type,
@@ -261,10 +264,22 @@ async fn upload_book_series(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<Project>, ApiError> {
+    let mut prompt = None;
     let mut upload: Option<(String, Vec<u8>)> = None;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| ApiError {
         error: "Could not read the uploaded form. Choose a PDF or EPUB and try again.".into(),
     })? {
+        if field.name() == Some("prompt") {
+            let text = field
+                .text()
+                .await
+                .map_err(|_| repo_error("Could not read the prompt.".into()))?;
+            if text.chars().count() > 1200 {
+                return Err(repo_error("Limit the prompt to 1,200 characters.".into()));
+            }
+            prompt = Some(text.trim().to_owned());
+            continue;
+        }
         if field.name() != Some("file") {
             continue;
         }
@@ -288,7 +303,7 @@ async fn upload_book_series(
         upload = Some((filename, bytes));
     }
     let (filename, bytes) = upload.ok_or_else(|| ApiError {
-        error: "Choose a PDF or EPUB file to upload.".into(),
+        error: "Choose a book or notes file to upload.".into(),
     })?;
     if bytes.is_empty() {
         return Err(ApiError {
@@ -300,16 +315,23 @@ async fn upload_book_series(
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
         .unwrap_or_default();
-    if !matches!(extension.as_str(), "pdf" | "epub") {
+    if !matches!(extension.as_str(), "pdf" | "epub" | "md" | "txt") {
         return Err(ApiError {
-            error: "Upload a PDF or EPUB book.".into(),
+            error: "Upload a PDF, EPUB, TXT or Markdown file.".into(),
         });
     }
+    let is_text = matches!(extension.as_str(), "md" | "txt");
     let parser_filename = display_filename.clone();
     let parse_extension = extension.clone();
     let (parsed, bytes) = tokio::task::spawn_blocking(move || {
         (
-            parse_book(&bytes, &parser_filename, &parse_extension),
+            if is_text {
+                std::str::from_utf8(&bytes)
+                    .map_err(|_| "Use UTF-8 notes.".to_owned())
+                    .and_then(|s| planning::notes(s, &parser_filename))
+            } else {
+                parse_book(&bytes, &parser_filename, &parse_extension)
+            },
             bytes,
         )
     })
@@ -319,14 +341,26 @@ async fn upload_book_series(
     })?;
 
     let parsed = parsed.map_err(|error| ApiError { error })?;
-    let source_asset_key = format!("{}.{}", Uuid::new_v4(), extension);
-    state
-        .asset_storage
-        .store_book(&source_asset_key, &bytes)
-        .map_err(repo_error)?;
-    let series = plan_series(parsed, display_filename, source_asset_key.clone());
+    let source_asset_key = if is_text {
+        String::new()
+    } else {
+        format!("{}.{}", Uuid::new_v4(), extension)
+    };
+    let mut series = plan_series(parsed, display_filename, source_asset_key.clone());
+    if let Some(text) = &prompt {
+        planning::arrange(&mut series, text).map_err(repo_error)?;
+    }
+    if is_text {
+        series.source_text = String::from_utf8(bytes).ok();
+    } else {
+        state
+            .asset_storage
+            .store_book(&source_asset_key, &bytes)
+            .map_err(repo_error)?;
+    }
     let timestamp = now();
-    let project = Project {
+    let mut project = Project {
+        approved: None,
         id: Uuid::new_v4().to_string(),
         name: series.title.clone(),
         content_type: "Book Series".into(),
@@ -348,9 +382,28 @@ async fn upload_book_series(
         created_at: timestamp,
         updated_at: timestamp,
     };
-    if let Err(error) = state.projects.save(&project).map_err(repo_error) {
-        let _ = state.asset_storage.delete_book(&source_asset_key);
-        return Err(error);
+    let mut batch = Vec::new();
+    if prompt.is_some() {
+        for (i, ep) in project
+            .book_series
+            .as_ref()
+            .unwrap()
+            .episodes
+            .clone()
+            .iter()
+            .enumerate()
+        {
+            let child = series_episode_project(&project, ep, &state);
+            project.book_series.as_mut().unwrap().episodes[i].project_id = Some(child.id.clone());
+            batch.push(child);
+        }
+    }
+    batch.push(project.clone());
+    if let Err(error) = state.projects.save_batch(&batch) {
+        if !is_text {
+            let _ = state.asset_storage.delete_book(&source_asset_key);
+        }
+        return Err(repo_error(error));
     }
     Ok(Json(project))
 }
@@ -386,6 +439,8 @@ fn plan_series(
         project_id: None,
     }));
     BookSeries {
+        prompt: String::new(),
+        source_text: None,
         title: parsed.title,
         author: parsed.author,
         source_filename: display_filename,
@@ -415,17 +470,22 @@ async fn preview_series(
         });
     }
     let preview = tokio::task::spawn_blocking(move || {
+        if let Some(text) = &current.source_text {
+            let parsed = planning::notes(text, &current.source_filename)?;
+            let mut result = plan_series(parsed, current.source_filename, String::new());
+            planning::arrange(&mut result, &current.prompt)?;
+            result.source_text = current.source_text;
+            return Ok(result);
+        }
         let bytes = state.asset_storage.load_book(&current.source_asset_key)?;
         let parsed = parse_book(
             &bytes,
             &current.source_filename,
             &current.source_format.to_ascii_lowercase(),
         )?;
-        Ok::<_, String>(plan_series(
-            parsed,
-            current.source_filename,
-            current.source_asset_key,
-        ))
+        let mut result = plan_series(parsed, current.source_filename, current.source_asset_key);
+        planning::arrange(&mut result, &current.prompt)?;
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|_| ApiError {
@@ -468,6 +528,7 @@ fn series_episode_project(
     let reading = Reading::new(series, episode);
     let topic = reading.title(episode.title.trim());
     let mut project = Project {
+        approved: None,
         id: Uuid::new_v4().to_string(),
         name: topic.clone(),
         content_type: "Livestream".into(),
@@ -497,6 +558,7 @@ fn series_episode_project(
     project.concepts = state
         .text_provider
         .generate_concepts(&project, Some(&reading));
+    planning::customize(&mut project, series, episode);
     project
 }
 
@@ -593,6 +655,8 @@ async fn update_project(
     project.brief.topic = project.brief.topic.trim().into();
     project.updated_at = now();
     let saved = require_project(&state, &id)?;
+    approval::editable(&saved)?;
+    project.approved = None;
     project.is_playlist = saved.is_playlist || saved.book_series.is_some();
     project.content_type = saved.content_type;
     project.series_parent_id = saved.series_parent_id;
@@ -607,6 +671,7 @@ async fn update_project(
         series.source_asset_key = source.source_asset_key;
         series.source_format = source.source_format;
         series.source_filename = source.source_filename;
+        series.source_text = source.source_text;
     }
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
@@ -626,30 +691,33 @@ async fn duplicate_project(
         concept.id = Uuid::new_v4().to_string();
     }
     project.selected_concept_id = None;
+    project.approved = None;
     project.versions.clear();
     project.selected_thumbnail_version_id = None;
     project.series_parent_id = None;
     project.series_episode_id = None;
     let mut copied_book_key = None;
     if let Some(series) = project.book_series.as_mut() {
-        let original_key = series.source_asset_key.clone();
-        if !valid_local_key(&original_key) {
-            return Err(ApiError {
-                error: "This book series has an invalid stored source reference.".into(),
-            });
+        if series.source_text.is_none() {
+            let original_key = series.source_asset_key.clone();
+            if !valid_local_key(&original_key) {
+                return Err(ApiError {
+                    error: "This book series has an invalid stored source reference.".into(),
+                });
+            }
+            let extension = if series.source_format == "PDF" {
+                "pdf"
+            } else {
+                "epub"
+            };
+            let new_key = format!("{}.{}", Uuid::new_v4(), extension);
+            state
+                .asset_storage
+                .copy_book(&original_key, &new_key)
+                .map_err(repo_error)?;
+            copied_book_key = Some(new_key.clone());
+            series.source_asset_key = new_key;
         }
-        let extension = if series.source_format == "PDF" {
-            "pdf"
-        } else {
-            "epub"
-        };
-        let new_key = format!("{}.{}", Uuid::new_v4(), extension);
-        state
-            .asset_storage
-            .copy_book(&original_key, &new_key)
-            .map_err(repo_error)?;
-        copied_book_key = Some(new_key.clone());
-        series.source_asset_key = new_key;
         for episode in &mut series.episodes {
             episode.id = Uuid::new_v4().to_string();
             episode.project_id = None;
@@ -690,6 +758,7 @@ async fn delete_project(
                     .iter()
                     .map(|version| asset_key(&version.image_url_or_storage_key)),
             );
+            approval::cleanup(&state, child);
             state.projects.delete(&child.id).map_err(repo_error)?;
         }
     } else if let Some(parent_id) = project.series_parent_id.as_deref() {
@@ -709,6 +778,7 @@ async fn delete_project(
         artwork::remove(&state, key).map_err(repo_error)?;
     }
     state.projects.delete(&id).map_err(repo_error)?;
+    approval::cleanup(&state, &project);
     for key in book_keys {
         if valid_local_key(&key) {
             let _ = state.asset_storage.delete_book(&key);
@@ -809,6 +879,7 @@ async fn generate_package(
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     project.content = state
         .text_provider
         .generate_package(&project, project_reading(&state, &project)?.as_ref());
@@ -822,6 +893,7 @@ async fn regenerate_package_section(
     Path((id, section)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     let suggestion = state
         .text_provider
         .generate_package(&project, project_reading(&state, &project)?.as_ref());
@@ -850,6 +922,7 @@ async fn generate_concepts(
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     let new_concepts = state
         .text_provider
         .generate_concepts(&project, project_reading(&state, &project)?.as_ref());
@@ -872,6 +945,7 @@ async fn generate_image(
     Json(request): Json<GenerateImageRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     let concept = project
         .concepts
         .iter()
@@ -913,6 +987,7 @@ async fn select_thumbnail_version(
     Path((id, version_id)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     if !project
         .versions
         .iter()
@@ -936,6 +1011,7 @@ async fn delete_thumbnail_version(
     Path((id, version_id)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
+    approval::editable(&project)?;
     let version = project
         .versions
         .iter()
@@ -1018,6 +1094,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/artwork/{key}/files/{id}", get(artwork::image))
         .route("/api/book-series", post(upload_book_series))
+        .route("/api/artwork/{key}/account", post(artwork::use_for_account))
+        .route(
+            "/api/projects/{id}/approval",
+            get(approval::image)
+                .post(approval::accept)
+                .delete(approval::reopen)
+                .layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
         .route("/api/projects/{id}/series/cover", get(get_book_cover))
         .route("/api/projects/{id}/series/preview", post(preview_series))
         .route("/api/projects", get(list_projects).post(create_project))

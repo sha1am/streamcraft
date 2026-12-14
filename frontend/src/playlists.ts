@@ -10,7 +10,7 @@ export interface Playlist {
 export function groupPlaylists(records: Project[]): Playlist[] {
   const roots = new Map<string, Playlist>()
   const addRoot = (root: Project) => {
-    const label = root.bookSeries ? 'Book reading' : root.contentType === 'Other' ? 'Custom' : root.contentType
+    const label = root.bookSeries?.sourceFormat === 'Text' ? 'Notes' : root.bookSeries ? 'Book reading' : root.contentType === 'Other' ? 'Custom' : root.contentType
     roots.set(root.id, { root, label, items: [], updatedAt: root.updatedAt })
   }
   for (const record of records) if (!record.seriesParentId) addRoot(record)

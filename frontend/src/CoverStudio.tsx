@@ -15,10 +15,10 @@ export function ArtworkStatus({ art }: { art: Artwork }) {
   return <p className="art-note" role="status">{art.progress || (art.saving ? 'Saving artwork…' : art.authenticated ? 'Synced with your account' : 'Local workspace')}</p>
 }
 
-export function CoverStudio({ project, art, edit = false }: { project: Project; art: Artwork; edit?: boolean }) {
+export function CoverStudio({ project, art, edit = false, index = 0, notes = false, onReady }: { project: Project; art: Artwork; edit?: boolean; index?: number; notes?: boolean; onReady?: (ready: boolean) => void }) {
   const { files, settings, adjust, changeFiles, save, saving, progress } = art
   const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
-  const chapter = Number(project.name.match(/^chapter\s+(\d+)/i)?.[1] || 0)
+  const chapter = Number(project.name.match(/^chapter\s+(\d+)/i)?.[1] || index)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [portrait, setPortrait] = useState<{ source: string; value: Portrait } | null>(null)
   const [loaded, setLoaded] = useState<{ source: string | null; image: HTMLImageElement | null }>()
@@ -32,10 +32,10 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
   const sourcePhoto = photos[active]
   const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
   const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
-  const source = files?.cover ? art.photoUrl(files.cover) : project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
+  const source = files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
-  const ready = !loading && (!sourcePhoto || selected !== null) && Boolean(cover || selected)
+  const ready = !loading && (!sourcePhoto || selected !== null) && Boolean(cover || selected || project.seriesEpisodeId)
   const palette = theme < 0 ? (chapter + 2) % 3 : theme
 
   useEffect(() => {
@@ -63,6 +63,8 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
   useEffect(() => {
     if (canvas.current && ready) drawCoverCard(canvas.current, title, cover, selected, frame, palette)
   }, [ready, title, cover, selected, frame, palette])
+
+  useEffect(() => { onReady?.(ready) }, [ready, onReady])
 
   function chooseActive(next: number[]) {
     if (!files || saving) return
@@ -93,12 +95,12 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('png')}><Download size={15} />Download PNG</button>
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('jpeg')}><Download size={15} />Download JPEG</button>
       </div>
-      {!loading && !cover && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
+      {!loading && !cover && !notes && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
       {error && <p className="art-error" role="alert">{error}</p>}
     </div>
     {edit && <fieldset className="art-controls" disabled={Boolean(progress)}>
       <div className="eyebrow">PORTRAITS · {photos.length} / {maxPhotos}</div>
-      {photos.length < maxPhotos && input('photos', 'Add portraits', true)}
+      {!art.shared && photos.length < maxPhotos && input('photos', 'Add portraits', true)}
       {photos.length > 0 && <>
         <div className="art-actions photo-mode">
           <button className="text-button" aria-pressed={automatic} onClick={() => adjust({ pose: -1, frame: naturalFrame })}>Auto</button>
@@ -110,27 +112,27 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
         </div>
         <div className="art-actions pool-header">
           <strong aria-live="polite">Active photos · {rotation.length}/{photos.length}</strong>
-          <button className="text-button" disabled={saving || rotation.length === photos.length} onClick={() => chooseActive(indices)}>Select all</button>
-          <button className="text-button" disabled={saving || !rotation.length} onClick={() => chooseActive([])}>Clear</button>
+          {!art.shared && <><button className="text-button" disabled={saving || rotation.length === photos.length} onClick={() => chooseActive(indices)}>Select all</button>
+          <button className="text-button" disabled={saving || !rotation.length} onClick={() => chooseActive([])}>Clear</button></>}
         </div>
-        <p>Auto uses checked photos{project.seriesParentId ? ' across this series' : ''}. Click a face to pin it to this stream.</p>
+        <p>{art.shared ? 'Change the automatic selection in Settings.' : 'Auto uses checked photos.'} Click a face to pin it to this stream.</p>
         <div className="pose-grid" role="group" aria-label="Active photos">
           {photos.map((photo, index) => <div className="pose-tile" key={index}>
             <button type="button" aria-pressed={!automatic && pose === index} title={'Pin ' + photo.name} aria-label={'Pin ' + photo.name}
               onClick={() => adjust({ pose: index, frame: naturalFrame })}>
               <img src={photo.preview} alt={photo.name} />
             </button>
-            <label title="Use in Auto">
+            {art.shared ? (rotation.includes(index) && <span className="pool-dot" title="In account rotation" />) : <label title="Use in Auto">
               <input type="checkbox" aria-label={'Use ' + photo.name + ' in Auto'} disabled={saving}
                 checked={rotation.includes(index)} onChange={event => chooseActive(event.target.checked
                   ? indices.filter(i => i === index || rotation.includes(i)) : rotation.filter(i => i !== index))} />
-            </label>
+            </label>}
           </div>)}
         </div>
-        <details className="photo-manager"><summary>Manage portraits</summary>
+        {!art.shared && <details className="photo-manager"><summary>Manage portraits</summary>
           {input('photos', 'Replace all portraits')}
           <button className="text-button" disabled={saving} onClick={() => { if (window.confirm('Remove these portraits and all their pins from this workspace on every device?')) void changeFiles('photos', []) }}>Remove all portraits</button>
-        </details>
+        </details>}
         {selected && <>
           {(['zoom', 'x', 'y'] as const).map(k => <label className="art-slider" key={k}>
             {k === 'zoom' ? 'Size' : k === 'x' ? 'Horizontal' : 'Vertical'}
@@ -147,7 +149,7 @@ export function CoverStudio({ project, art, edit = false }: { project: Project; 
       <div className="eyebrow">BOOK COVER</div>
       {input('cover', cover ? 'Change cover' : 'Choose cover')}
       {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesEpisodeId ? 'Restore original cover' : 'Remove cover'}</button>}
-      <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {project.seriesParentId && 'Active photos apply to the whole series.'} Pins, colors and framing apply to this stream.</p>
+      <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {art.shared ? 'Auto uses your account cutouts.' : 'Active photos apply to the playlist.'} Pins, colors and framing apply to this stream.</p>
     </fieldset>}
   </div>
 }
