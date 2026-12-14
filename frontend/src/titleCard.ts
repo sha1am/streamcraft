@@ -86,9 +86,15 @@ export function drawTitleCard(canvas: HTMLCanvasElement, title: string, book: st
   }
 }
 
-export function downloadCard(canvas: HTMLCanvasElement, name: string, format: 'png' | 'jpeg') {
+export async function downloadCard(canvas: HTMLCanvasElement, name: string, format: 'png' | 'jpeg') {
+  const file = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Image export failed.')), 'image/' + format, 0.94)
+  })
+  const url = URL.createObjectURL(file)
   const link = document.createElement('a')
   link.download = (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'livestream') + '.' + format
-  link.href = canvas.toDataURL('image/' + format, 0.94)
+  link.href = url
   link.click()
+  // Let browsers start consuming the download before releasing the blob.
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
 }

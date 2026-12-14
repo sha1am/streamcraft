@@ -866,10 +866,10 @@ function LivestreamCard({ project, book }: { project: Project; book: string }) {
     if (canvas.current) drawTitleCard(canvas.current, title, book, style)
   }, [title, book, style])
 
-  function download(format: 'png' | 'jpeg') {
+  async function download(format: 'png' | 'jpeg') {
     if (!canvas.current) return
     try {
-      downloadCard(canvas.current, title, format)
+      await downloadCard(canvas.current, title, format)
       setError('')
     } catch {
       setError('Could not download this image. Try another browser.')
