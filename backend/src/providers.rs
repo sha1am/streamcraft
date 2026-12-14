@@ -1,3 +1,4 @@
+use crate::livestream::{self, Reading};
 use crate::models::{ContentPackage, Project, ThumbnailConcept};
 use reqwest::blocking::Client;
 use std::{
@@ -29,7 +30,10 @@ pub trait AssetStorageProvider: Send + Sync {
     ) -> Result<String, String>;
     fn delete_asset(&self, storage_key: &str) -> Result<(), String>;
     fn store_book(&self, storage_key: &str, bytes: &[u8]) -> Result<(), String>;
-    fn copy_book(&self, from: &str, to: &str) -> Result<(), String>;
+    fn load_book(&self, key: &str) -> Result<Vec<u8>, String>;
+    fn copy_book(&self, from: &str, to: &str) -> Result<(), String> {
+        self.store_book(to, &self.load_book(from)?)
+    }
     fn delete_book(&self, storage_key: &str) -> Result<(), String>;
     fn load_thumbnail(&self, storage_key: &str) -> Result<(Vec<u8>, &'static str), String>;
     fn name(&self) -> &'static str;
@@ -39,8 +43,12 @@ pub trait AssetStorageProvider: Send + Sync {
 pub trait TextGenerationProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn is_demo(&self) -> bool;
-    fn generate_package(&self, project: &Project) -> ContentPackage;
-    fn generate_concepts(&self, project: &Project) -> Vec<ThumbnailConcept>;
+    fn generate_package(&self, project: &Project, reading: Option<&Reading>) -> ContentPackage;
+    fn generate_concepts(
+        &self,
+        project: &Project,
+        reading: Option<&Reading>,
+    ) -> Vec<ThumbnailConcept>;
 }
 
 pub trait ImageGenerationProvider: Send + Sync {
@@ -209,6 +217,14 @@ impl AssetStorageProvider for LocalAssetStorageProvider {
             .map_err(|_| "Could not save the uploaded book to local storage.".into())
     }
 
+    fn load_book(&self, key: &str) -> Result<Vec<u8>, String> {
+        if !valid_storage_key(key) {
+            return Err("Invalid book storage reference.".into());
+        }
+        fs::read(self.book_directory.join(key))
+            .map_err(|_| "Could not read the original book file.".into())
+    }
+
     fn copy_book(&self, from: &str, to: &str) -> Result<(), String> {
         if !valid_storage_key(from) || !valid_storage_key(to) {
             return Err("Invalid book storage reference.".into());
@@ -303,24 +319,19 @@ impl AssetStorageProvider for SupabaseAssetStorageProvider {
         };
         self.upload("books", key, mime, bytes)
     }
-    fn copy_book(&self, from: &str, to: &str) -> Result<(), String> {
-        let source = self.object_url("books", from)?;
-        let response = self
-            .client
+    fn load_book(&self, key: &str) -> Result<Vec<u8>, String> {
+        let source = self.object_url("books", key)?;
+        self.client
             .get(source)
             .header("apikey", &self.key)
             .bearer_auth(&self.key)
             .send()
-            .map_err(|_| "Could not connect to Supabase Storage.")?;
-        if !response.status().is_success() {
-            return Err(
-                "The original book file is missing, so this series cannot be duplicated.".into(),
-            );
-        }
-        let bytes = response
+            .map_err(|_| "Could not connect to Supabase Storage.")?
+            .error_for_status()
+            .map_err(|_| "Could not retrieve the original book from Supabase Storage.")?
             .bytes()
-            .map_err(|_| "Could not read the original book file.")?;
-        self.store_book(to, &bytes)
+            .map(|bytes| bytes.to_vec())
+            .map_err(|_| "Could not read the original book file.".into())
     }
     fn delete_book(&self, key: &str) -> Result<(), String> {
         self.delete("books", key)
@@ -360,7 +371,7 @@ impl AssetStorageProvider for SupabaseAssetStorageProvider {
     }
 }
 
-fn timestamp() -> i64 {
+pub(crate) fn timestamp() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -377,7 +388,7 @@ fn clean_topic(project: &Project) -> String {
     .to_owned()
 }
 
-fn short_label(topic: &str) -> String {
+pub(crate) fn short_label(topic: &str) -> String {
     let words = topic
         .split_whitespace()
         .take(4)
@@ -402,10 +413,10 @@ impl TextGenerationProvider for DevelopmentTextProvider {
         true
     }
 
-    fn generate_package(&self, project: &Project) -> ContentPackage {
+    fn generate_package(&self, project: &Project, reading: Option<&Reading>) -> ContentPackage {
         let topic = clean_topic(project);
-        if project.series_parent_id.is_some() {
-            return generate_book_episode_package(project, &topic);
+        if project.content_type == "Livestream" || reading.is_some() {
+            return livestream::package(project, &topic, reading);
         }
         let audience = if project.brief.audience.trim().is_empty() {
             "curious viewers"
@@ -428,15 +439,9 @@ impl TextGenerationProvider for DevelopmentTextProvider {
                 kind = project.content_type.to_lowercase()
             )
         };
-        let agenda = if project.content_type == "Livestream" {
-            format!(
-                "00:00 — The idea and why it matters\n00:00 — The key questions around {topic}\n00:00 — Live discussion and audience questions\n00:00 — Takeaways and what comes next"
-            )
-        } else {
-            format!(
-                "1. Set the scene: {topic}\n2. Explore the most important details\n3. What it means for {audience}\n4. The takeaway"
-            )
-        };
+        let agenda = format!(
+            "1. Set the scene: {topic}\n2. Explore the most important details\n3. What it means for {audience}\n4. The takeaway"
+        );
         let terms = topic
             .split(|character: char| !character.is_alphanumeric())
             .filter(|word| word.len() > 2)
@@ -461,8 +466,15 @@ impl TextGenerationProvider for DevelopmentTextProvider {
         }
     }
 
-    fn generate_concepts(&self, project: &Project) -> Vec<ThumbnailConcept> {
+    fn generate_concepts(
+        &self,
+        project: &Project,
+        reading: Option<&Reading>,
+    ) -> Vec<ThumbnailConcept> {
         let topic = clean_topic(project);
+        if project.content_type == "Livestream" || reading.is_some() {
+            return livestream::concepts(&topic, reading);
+        }
         let label = short_label(&topic);
         let summary = if project.brief.summary.trim().is_empty() {
             "A focused visual story about the topic"
@@ -538,81 +550,6 @@ impl TextGenerationProvider for DevelopmentTextProvider {
                 created_at: timestamp,
             }
         }).collect()
-    }
-}
-
-fn generate_book_episode_package(project: &Project, topic: &str) -> ContentPackage {
-    let book = project
-        .brief
-        .summary
-        .split_once(" for ")
-        .map(|(_, title)| title.trim().trim_end_matches('.'))
-        .unwrap_or("the source book");
-    let intro = topic.to_ascii_lowercase().starts_with("introducing ");
-    let number = topic
-        .strip_prefix("Chapter ")
-        .and_then(|rest| rest.split_whitespace().next())
-        .unwrap_or("1");
-    let chapter_title = topic
-        .split_once('—')
-        .map(|(_, title)| title.trim())
-        .unwrap_or(topic);
-    let title_ideas = if intro {
-        vec![
-            format!("Introducing {book}: the preface and our reading plan"),
-            format!("Before Chapter 1: why we're reading {book}"),
-            format!("Starting {book} — a C programming book study"),
-            format!("What to expect from {book}, chapter by chapter"),
-        ]
-    } else {
-        vec![
-            format!("{topic} | {book} Book Study"),
-            format!("Chapter {number}: {chapter_title} explained live"),
-            format!("Reading {book}: {chapter_title}"),
-            format!("Learning C with {chapter_title}"),
-        ]
-    };
-    let description = if intro {
-        format!(
-            "Join me for the opening stream in our reading series for {book}. We'll introduce the book, read its preface together, talk about the approach it takes to learning C, and set a pace for the chapters ahead.\n\nBring your questions and follow along with your own copy. This is a local development starter description; edit it to match the stream."
-        )
-    } else {
-        format!(
-            "Join me as we work through {topic} from {book}. We'll read the chapter, explain the ideas in our own words, connect them to practical C programming, and pause for questions as we go.\n\nFollow along with your own copy of the book. This is a local development starter description; edit it to match the stream."
-        )
-    };
-    let agenda = if intro {
-        format!(
-            "00:00 — Meet the book: {book}\n00:00 — Read the preface and discuss its approach\n00:00 — Set expectations for the chapter streams\n00:00 — Questions and reading plan"
-        )
-    } else {
-        format!(
-            "00:00 — Introduce Chapter {number}: {topic}\n00:00 — Read and unpack the main ideas\n00:00 — Work through practical C examples\n00:00 — Live questions and recap"
-        )
-    };
-    let title = title_ideas[0].clone();
-    let tags = [
-        "C programming",
-        "C book study",
-        book,
-        if intro {
-            "programming preface"
-        } else {
-            "chapter discussion"
-        },
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    ContentPackage {
-        title_ideas,
-        selected_title: title,
-        description,
-        pinned_comment: format!(
-            "Are you reading along with {book}? Leave a question or tell me which idea from {topic} you'd like to explore further."
-        ),
-        agenda_or_chapters: agenda,
-        tags,
     }
 }
 

@@ -19,6 +19,7 @@ pub struct DetectedChapter {
     pub number: u32,
     pub title: String,
     pub context_excerpt: String,
+    pub sections: Vec<String>,
 }
 
 pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<ParsedBook, String> {
@@ -54,6 +55,7 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
     };
 
     let title = nonempty(title)
+        .or_else(|| title_from_title_page(filename, &pages))
         .or_else(|| title_from_front_matter(&pages))
         .unwrap_or_else(|| title_from_filename(filename));
     let text = pages.join("\n\n");
@@ -61,16 +63,20 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
         return Err("This book has too little extractable text. Scanned PDFs need OCR before Streamcraft can detect chapters.".into());
     }
 
-    let toc = if source_format == "PDF" && toc.is_empty() {
-        detect_pdf_toc(&pages)
+    let chapters = if source_format == "PDF" {
+        detect_pdf_toc(&pages).unwrap_or_else(|| detect_chapters(&pages, &toc))
     } else {
-        toc
+        detect_chapters(&pages, &toc)
     };
-    let chapters = detect_chapters(&pages, &toc);
     if chapters.is_empty() {
         return Err("The book text was read, but no chapter headings were detected. Try a text-based PDF/EPUB with a table of contents.".into());
     }
-    let intro_excerpt = excerpt(&text, 0, 900);
+    let preface = pages.iter().take(50).find(|page| {
+        page.lines()
+            .find(|line| !line.trim().is_empty())
+            .is_some_and(|line| line.trim().eq_ignore_ascii_case("preface"))
+    });
+    let intro_excerpt = excerpt(preface.unwrap_or(&text), 0, 900);
 
     Ok(ParsedBook {
         title,
@@ -270,92 +276,135 @@ fn detect_chapters(pages: &[String], toc: &[String]) -> Vec<DetectedChapter> {
                 number,
                 title,
                 context_excerpt,
+                sections: Vec::new(),
             }
         })
         .collect()
 }
 
-fn detect_pdf_toc(pages: &[String]) -> Vec<String> {
-    let contents_page = pages.iter().take(40).position(|page| {
+fn detect_pdf_toc(pages: &[String]) -> Option<Vec<DetectedChapter>> {
+    let start = pages.iter().take(40).position(|page| {
         page.lines().any(|line| {
             matches!(
                 line.trim().to_ascii_lowercase().as_str(),
                 "contents" | "table of contents"
             )
         })
-    });
-    let Some(contents_page) = contents_page else {
-        return Vec::new();
-    };
-
-    let chapter_number = Regex::new(r"(?i)^\s*(?:chapter\s+)?([0-9]{1,2})[.)]?\s*$")
-        .expect("static table of contents chapter number regex");
-    let page_number = Regex::new(r"(?i)^(?:[0-9]{1,3}|[ivxlcdm]{1,8})$")
-        .expect("static table of contents page number regex");
-    let inline_entry =
-        Regex::new(r"(?i)^\s*([0-9]{1,2})[.)]?\s+(.{3,120}?)\s{2,}([0-9]{1,3}|[ivxlcdm]{1,8})\s*$")
-            .expect("static inline table of contents regex");
-
-    let mut entries = Vec::new();
-    let mut saw_entries = false;
+    })?;
+    let entry = Regex::new(
+        r"(?i)^(?:chapter\s+)?(\d{1,2})[.)]?\s+(.{3,120}?)\s{2,}(?:[0-9]{1,4}|[ivxlcdm]{1,8})$",
+    )
+    .unwrap();
+    let number_only = Regex::new(r"(?i)^(?:chapter\s+)?(\d{1,2})[.)]?$").unwrap();
+    let page_number = Regex::new(r"(?i)^(?:[0-9]{1,4}|[ivxlcdm]{1,8})$").unwrap();
+    let wrapped = Regex::new(r"^(\d{1,2})\s+[A-Z].*\D$").unwrap();
+    let section = Regex::new(r"^(\d{1,2})\.\d+\s+(.+?)\s{2,}\d{1,4}$").unwrap();
+    let mut chapters = std::collections::BTreeMap::<u32, DetectedChapter>::new();
     let mut empty_pages = 0;
-    for page in pages.iter().skip(contents_page).take(32) {
-        let lines = page.lines().map(str::trim).collect::<Vec<_>>();
-        let mut page_entries = Vec::new();
-
-        for (index, line) in lines.iter().enumerate() {
-            if let Some(captures) = inline_entry.captures(line) {
-                let number = captures
-                    .get(1)
-                    .and_then(|value| value.as_str().parse().ok());
-                let title = captures.get(2).map(|value| value.as_str().trim());
-                if let (Some(number), Some(title)) = (number, title) {
-                    if number > 0 && usable_toc_title(title) {
-                        page_entries.push((number, title.to_owned()));
+    for page in pages.iter().skip(start).take(32) {
+        let lines: Vec<_> = page
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let mut found = false;
+        for (i, &line) in lines.iter().enumerate() {
+            if let Some(parts) = section.captures(line) {
+                if let Ok(number) = parts[1].parse::<u32>()
+                    && let Some(chapter) = chapters.get_mut(&number)
+                {
+                    found = true;
+                    let heading = parts[2].split_whitespace().collect::<Vec<_>>().join(" ");
+                    if chapter.sections.len() < 12 && !chapter.sections.contains(&heading) {
+                        chapter.sections.push(heading);
                     }
                 }
+                continue;
             }
-
-            let Some(number) = chapter_number
-                .captures(line)
-                .and_then(|captures| captures.get(1))
-                .and_then(|value| value.as_str().parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let Some(title) = lines.get(index + 1).copied() else {
-                continue;
-            };
-            let Some(next_line) = lines.get(index + 2).copied() else {
-                continue;
-            };
-            if number > 0 && page_number.is_match(next_line) && usable_toc_title(title) {
-                page_entries.push((number, title.to_owned()));
-            }
-        }
-
-        if page_entries.is_empty() {
-            if saw_entries {
-                empty_pages += 1;
-                if empty_pages >= 2 {
-                    break;
+            let combined;
+            let (number, title) = if let Some(parts) = number_only.captures(line) {
+                let (Some(&title), Some(&page)) = (lines.get(i + 1), lines.get(i + 2)) else {
+                    continue;
+                };
+                if !page_number.is_match(page) {
+                    continue;
                 }
+                (parts[1].parse().ok(), title)
+            } else {
+                let candidate = if wrapped.is_match(line)
+                    && let Some(next) = lines.get(i + 1)
+                    && next.starts_with(char::is_alphabetic)
+                {
+                    combined = format!("{line} {next}");
+                    &combined
+                } else {
+                    line
+                };
+                let Some(parts) = entry.captures(candidate) else {
+                    continue;
+                };
+                (parts[1].parse().ok(), parts.get(2).unwrap().as_str())
+            };
+            let Some(number) = number else { continue };
+            let title = title.trim_end_matches(['.', ' ']);
+            if number == 0 || !usable_toc_title(title) {
+                continue;
             }
-            continue;
+            found = true;
+            chapters.entry(number).or_insert_with(|| DetectedChapter {
+                number,
+                title: title.split_whitespace().collect::<Vec<_>>().join(" "),
+                context_excerpt: String::new(),
+                sections: Vec::new(),
+            });
         }
-        saw_entries = true;
-        empty_pages = 0;
-        entries.extend(page_entries);
+        if found {
+            empty_pages = 0;
+        } else if !chapters.is_empty() {
+            empty_pages += 1;
+            if empty_pages == 2 {
+                break;
+            }
+        }
     }
-
-    let mut by_number = std::collections::BTreeMap::new();
-    for (number, title) in entries {
-        by_number.entry(number).or_insert(title);
+    // A partial contents page is still useful, but shouldn't hide other chapters.
+    if chapters.len() < 2 || chapters.keys().copied().ne(1..=chapters.len() as u32) {
+        if chapters.is_empty() {
+            return None;
+        }
+        for chapter in detect_chapters(pages, &[]) {
+            chapters.entry(chapter.number).or_insert(chapter);
+        }
     }
-    by_number
-        .into_iter()
-        .map(|(number, title)| format!("{number}. {title}"))
-        .collect()
+    // Prefer the typesetting on the actual chapter opener (including acronyms).
+    // Only take a numbered page heading if it agrees with the contents.
+    for page in pages.iter().skip(start + 1) {
+        let mut lines = page.lines().map(str::trim).filter(|line| !line.is_empty());
+        let Some((number, heading)) = lines.next().and_then(|s| s.split_once(char::is_whitespace))
+        else {
+            continue;
+        };
+        let Some(chapter) = number
+            .trim_end_matches(['.', ')'])
+            .parse::<u32>()
+            .ok()
+            .and_then(|n| chapters.get_mut(&n))
+        else {
+            continue;
+        };
+        let mut heading = heading.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !heading.eq_ignore_ascii_case(&chapter.title)
+            && let Some(second) = lines.next()
+        {
+            heading.push(' ');
+            heading.push_str(second);
+        }
+        if heading.eq_ignore_ascii_case(&chapter.title) {
+            chapter.title = heading;
+            chapter.context_excerpt = excerpt(page, 0, 900);
+        }
+    }
+    Some(chapters.into_values().take(80).collect())
 }
 
 fn usable_toc_title(title: &str) -> bool {
@@ -473,6 +522,34 @@ fn nonempty(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+// A title and subtitle often occupy separate lines. Require corroboration
+// from the filename so that cover blurbs and author names aren't joined.
+fn title_from_title_page(filename: &str, pages: &[String]) -> Option<String> {
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let stem = compact(&title_from_filename(filename));
+    for page in pages.iter().take(5) {
+        let mut lines = page.lines().map(str::trim).filter(|line| !line.is_empty());
+        let (Some(first), Some(second)) = (lines.next(), lines.next()) else {
+            continue;
+        };
+        let key = compact(&format!("{first} {second}"));
+        if key.len() >= 8
+            && stem.starts_with(&key)
+            && !second.to_lowercase().contains("edition")
+            && first.chars().any(char::is_alphabetic)
+            && second.chars().any(char::is_alphabetic)
+        {
+            return Some(format!("{}: {second}", first.trim_end_matches(':')));
+        }
+    }
+    None
+}
+
 fn title_from_filename(filename: &str) -> String {
     let stem = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     let stem = stem.rsplit_once('.').map(|(name, _)| name).unwrap_or(stem);
@@ -502,7 +579,6 @@ fn title_from_front_matter(pages: &[String]) -> Option<String> {
                 "published by",
                 "printed in",
                 "library of congress",
-                "steve kochan",
             ]
             .iter()
             .any(|phrase| lower.contains(phrase));

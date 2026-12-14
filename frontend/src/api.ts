@@ -28,6 +28,8 @@ export const api = {
     }
     return response.json() as Promise<Project>
   },
+  previewSeries: (id: string) =>
+    request<NonNullable<Project['bookSeries']>>(`/projects/${id}/series/preview`, { method: 'POST' }),
   createSeriesEpisodes: (id: string) =>
     request<{ series: Project; projects: Project[] }>(`/projects/${id}/series/episodes`, { method: 'POST' }),
   listProjects: () => request<Project[]>('/projects'),

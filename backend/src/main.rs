@@ -1,4 +1,6 @@
 mod book_ingest;
+mod livestream;
+use livestream::Reading;
 mod models;
 mod providers;
 mod repository;
@@ -13,7 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use book_ingest::parse_book;
+use book_ingest::{ParsedBook, parse_book};
 use models::{
     BookEpisodePlan, BookSeries, Brief, ContentPackage, CreateProjectRequest, Project,
     ThumbnailVersion,
@@ -109,7 +111,10 @@ fn require_project(state: &AppState, id: &str) -> Result<Project, ApiError> {
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"ok": true, "service": "streamcraft-api"}))
+    let revision = env::var("RENDER_GIT_COMMIT")
+        .ok()
+        .map(|sha| limit_chars(&sha, 8));
+    Json(serde_json::json!({"ok": true, "service": "streamcraft-api", "revision": revision}))
 }
 
 async fn settings(State(state): State<AppState>) -> Json<ProviderSettings> {
@@ -200,7 +205,7 @@ async fn create_project(
     Json(input): Json<CreateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
     let name = input.name.trim();
-    if name.is_empty() || name.len() > 140 {
+    if name.is_empty() || name.chars().count() > 140 {
         return Err(ApiError {
             error: "Add a project topic between 1 and 140 characters.".into(),
         });
@@ -298,73 +303,28 @@ async fn upload_book_series(
         error: "Book processing stopped unexpectedly. Try the upload again.".into(),
     })?;
 
-    let mut parsed = parsed.map_err(|error| ApiError { error })?;
-    parsed.title = limit_chars(&parsed.title, 120);
-    parsed.author = limit_chars(&parsed.author, 120);
+    let parsed = parsed.map_err(|error| ApiError { error })?;
     let source_asset_key = format!("{}.{}", Uuid::new_v4(), extension);
     state
         .asset_storage
         .store_book(&source_asset_key, &bytes)
         .map_err(repo_error)?;
-    let mut episodes = vec![BookEpisodePlan {
-        id: Uuid::new_v4().to_string(),
-        number: 0,
-        title: limit_chars(
-            &format!(
-                "Introducing {}: the preface and what to expect",
-                parsed.title
-            ),
-            140,
-        ),
-        kind: "intro".into(),
-        context_excerpt: parsed.intro_excerpt,
-        selected: true,
-        project_id: None,
-    }];
-    episodes.extend(parsed.chapters.into_iter().map(|chapter| BookEpisodePlan {
-        id: Uuid::new_v4().to_string(),
-        number: chapter.number,
-        title: limit_chars(
-            &format!("Chapter {} — {}", chapter.number, chapter.title),
-            140,
-        ),
-        kind: "chapter".into(),
-        context_excerpt: chapter.context_excerpt,
-        selected: true,
-        project_id: None,
-    }));
+    let series = plan_series(parsed, display_filename, source_asset_key.clone());
     let timestamp = now();
     let project = Project {
         id: Uuid::new_v4().to_string(),
-        name: parsed.title.clone(),
+        name: series.title.clone(),
         content_type: "Book Series".into(),
         brief: Brief {
-            topic: parsed.title.clone(),
-            summary: if parsed.author.is_empty() {
-                format!(
-                    "Livestream reading and discussion series based on {}.",
-                    parsed.title
-                )
-            } else {
-                format!(
-                    "Livestream reading and discussion series based on {} by {}.",
-                    parsed.title, parsed.author
-                )
-            },
+            topic: series.title.clone(),
+            summary: format!("Livestream series based on {}.", series.title),
             ..Brief::default()
         },
         content: ContentPackage::default(),
         concepts: Vec::new(),
         selected_concept_id: None,
         refinement_instruction: String::new(),
-        book_series: Some(BookSeries {
-            title: parsed.title,
-            author: parsed.author,
-            source_filename: display_filename,
-            source_format: parsed.source_format.into(),
-            source_asset_key: source_asset_key.clone(),
-            episodes,
-        }),
+        book_series: Some(series),
         series_parent_id: None,
         series_episode_id: None,
         versions: Vec::new(),
@@ -377,6 +337,86 @@ async fn upload_book_series(
         return Err(error);
     }
     Ok(Json(project))
+}
+
+fn plan_series(
+    mut parsed: ParsedBook,
+    display_filename: String,
+    source_asset_key: String,
+) -> BookSeries {
+    parsed.title = limit_chars(&parsed.title, 120);
+    parsed.author = limit_chars(&parsed.author, 120);
+    let mut episodes = vec![BookEpisodePlan {
+        id: Uuid::new_v4().to_string(),
+        number: 0,
+        title: limit_chars(&format!("{} | Preface and Intro", parsed.title), 140),
+        kind: "intro".into(),
+        context_excerpt: parsed.intro_excerpt,
+        sections: Vec::new(),
+        selected: true,
+        project_id: None,
+    }];
+    episodes.extend(parsed.chapters.into_iter().map(|chapter| BookEpisodePlan {
+        id: Uuid::new_v4().to_string(),
+        number: chapter.number,
+        title: limit_chars(
+            &format!("Chapter {}: {}", chapter.number, chapter.title),
+            140,
+        ),
+        kind: "chapter".into(),
+        context_excerpt: chapter.context_excerpt,
+        sections: chapter.sections,
+        selected: true,
+        project_id: None,
+    }));
+    BookSeries {
+        title: parsed.title,
+        author: parsed.author,
+        source_filename: display_filename,
+        source_format: parsed.source_format.into(),
+        source_asset_key,
+        episodes,
+    }
+}
+
+// A preview never writes to the project. The author can review it before applying.
+async fn preview_series(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<BookSeries>, ApiError> {
+    let current = require_project(&state, &id)?
+        .book_series
+        .ok_or_else(|| ApiError {
+            error: "This project is not a book series.".into(),
+        })?;
+    if current
+        .episodes
+        .iter()
+        .any(|episode| episode.project_id.is_some())
+    {
+        return Err(ApiError {
+            error: "Only drafts without livestream projects can be rescanned.".into(),
+        });
+    }
+    let preview = tokio::task::spawn_blocking(move || {
+        let bytes = state.asset_storage.load_book(&current.source_asset_key)?;
+        let parsed = parse_book(
+            &bytes,
+            &current.source_filename,
+            &current.source_format.to_ascii_lowercase(),
+        )?;
+        Ok::<_, String>(plan_series(
+            parsed,
+            current.source_filename,
+            current.source_asset_key,
+        ))
+    })
+    .await
+    .map_err(|_| ApiError {
+        error: "Could not finish reading the book. Try again.".into(),
+    })?
+    .map_err(|error| ApiError { error })?;
+    Ok(Json(preview))
 }
 
 fn clean_upload_filename(filename: &str) -> String {
@@ -409,34 +449,18 @@ fn series_episode_project(
 ) -> Project {
     let series = parent.book_series.as_ref().expect("book series parent");
     let timestamp = now();
-    let kind = if episode.kind == "intro" {
-        "introduction"
-    } else {
-        "chapter"
-    };
+    let reading = Reading::new(series, episode);
+    let topic = reading.title(episode.title.trim());
     let mut project = Project {
         id: Uuid::new_v4().to_string(),
-        name: episode.title.trim().to_owned(),
+        name: topic.clone(),
         content_type: "Livestream".into(),
         brief: Brief {
-            topic: episode.title.trim().to_owned(),
-            summary: format!(
-                "A {kind} livestream in the reading series for {}{}.",
-                series.title,
-                if series.author.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" by {}", series.author)
-                },
-            ),
-            talking_points: format!(
-                "Use the uploaded book as the source.\n\nEpisode context: {}",
-                episode.context_excerpt
-            ),
-            audience: "Readers learning C programming".into(),
-            tone: "Clear, practical, and discussion friendly".into(),
-            keywords: format!("C programming, {}, book study", series.title),
-            reference_links: String::new(),
+            topic,
+            talking_points: episode.sections.join("\n"),
+            tone: "Personal and straightforward".into(),
+            keywords: format!("{}, {}", series.title, reading.label()),
+            ..Brief::default()
         },
         content: ContentPackage::default(),
         concepts: Vec::new(),
@@ -450,8 +474,12 @@ fn series_episode_project(
         created_at: timestamp,
         updated_at: timestamp,
     };
-    project.content = state.text_provider.generate_package(&project);
-    project.concepts = state.text_provider.generate_concepts(&project);
+    project.content = state
+        .text_provider
+        .generate_package(&project, Some(&reading));
+    project.concepts = state
+        .text_provider
+        .generate_concepts(&project, Some(&reading));
     project
 }
 
@@ -490,10 +518,12 @@ async fn create_series_episodes(
         .into_iter()
         .filter(|episode| episode.selected && episode.project_id.is_none())
     {
-        if episode.title.trim().is_empty() || episode.title.chars().count() > 140 {
+        if episode.title.trim().is_empty()
+            || episode.title.chars().count() > 140
+            || episode.title.trim() == format!("Chapter {}:", episode.number)
+        {
             return Err(ApiError {
-                error: "Episode titles must contain 1 to 140 characters before creating projects."
-                    .into(),
+                error: "Give each selected episode a title of up to 140 characters.".into(),
             });
         }
         let project = series_episode_project(&series_project, &episode, &state);
@@ -537,7 +567,7 @@ async fn update_project(
             error: "Project IDs do not match.".into(),
         });
     }
-    if project.name.trim().is_empty() || project.name.len() > 140 {
+    if project.name.trim().is_empty() || project.name.chars().count() > 140 {
         return Err(ApiError {
             error: "Project names must be between 1 and 140 characters.".into(),
         });
@@ -545,7 +575,15 @@ async fn update_project(
     project.name = project.name.trim().into();
     project.brief.topic = project.brief.topic.trim().into();
     project.updated_at = now();
-    require_project(&state, &id)?;
+    let saved = require_project(&state, &id)?;
+    if let Some(series) = &mut project.book_series {
+        let source = saved.book_series.ok_or_else(|| ApiError {
+            error: "This project has no book.".into(),
+        })?;
+        series.source_asset_key = source.source_asset_key;
+        series.source_format = source.source_format;
+        series.source_filename = source.source_filename;
+    }
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
@@ -689,12 +727,31 @@ async fn get_asset(
         })
 }
 
+fn project_reading(state: &AppState, project: &Project) -> Result<Option<Reading>, ApiError> {
+    let (Some(parent_id), Some(episode_id)) =
+        (&project.series_parent_id, &project.series_episode_id)
+    else {
+        return Ok(None);
+    };
+    let parent = state.projects.get(parent_id).map_err(repo_error)?;
+    let Some(series) = parent.and_then(|p| p.book_series) else {
+        return Ok(None);
+    };
+    Ok(series
+        .episodes
+        .iter()
+        .find(|ep| &ep.id == episode_id)
+        .map(|ep| Reading::new(&series, ep)))
+}
+
 async fn generate_package(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
-    project.content = state.text_provider.generate_package(&project);
+    project.content = state
+        .text_provider
+        .generate_package(&project, project_reading(&state, &project)?.as_ref());
     project.updated_at = now();
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
@@ -705,7 +762,9 @@ async fn regenerate_package_section(
     Path((id, section)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
-    let suggestion = state.text_provider.generate_package(&project);
+    let suggestion = state
+        .text_provider
+        .generate_package(&project, project_reading(&state, &project)?.as_ref());
     match section.as_str() {
         "title" => {
             project.content.title_ideas = suggestion.title_ideas;
@@ -731,7 +790,9 @@ async fn generate_concepts(
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
     let mut project = require_project(&state, &id)?;
-    let new_concepts = state.text_provider.generate_concepts(&project);
+    let new_concepts = state
+        .text_provider
+        .generate_concepts(&project, project_reading(&state, &project)?.as_ref());
     project.concepts.extend(new_concepts);
     project.updated_at = now();
     state.projects.save(&project).map_err(repo_error)?;
@@ -874,6 +935,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/media/{key}", get(get_asset))
         .route("/api/settings", get(settings))
         .route("/api/book-series", post(upload_book_series))
+        .route("/api/projects/{id}/series/preview", post(preview_series))
         .route("/api/projects", get(list_projects).post(create_project))
         .route(
             "/api/projects/{id}/series/episodes",

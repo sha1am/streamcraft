@@ -59,6 +59,8 @@ pub struct BookEpisodePlan {
     pub title: String,
     pub kind: String,
     pub context_excerpt: String,
+    #[serde(default)]
+    pub sections: Vec<String>,
     pub selected: bool,
     pub project_id: Option<String>,
 }

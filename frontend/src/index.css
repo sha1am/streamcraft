@@ -391,6 +391,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .export-image-empty { aspect-ratio: 16 / 7.8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #6c7166; border: 1px dashed #383c32; background: #141612; font-size: 9px; }
 .export-image-empty > svg { color: #838b71; }
 .export-image-empty .text-button { margin-top: 2px; }
+.livestream-card { display: block; width: 100%; aspect-ratio: 16 / 9; border: 1px solid #363a31; }
 .final-image-preview { overflow: hidden; aspect-ratio: 16 / 7.8; border: 1px solid #363a31; background: #111310; }
 .final-image-preview img { width: 100%; height: 100%; object-fit: contain; }
 .export-download-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 12px; }
@@ -627,6 +628,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .book-series-counts > div { display: grid; gap: 4px; text-align: right; }
 .book-series-counts b { color: #e1e4d6; font-family: var(--sans-display); font-size: 16px; font-weight: 550; }
 .book-series-counts span { color: #7c8175; font-family: var(--mono); font-size: 8px; letter-spacing: .4px; text-transform: uppercase; }
+.rescan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 11px 14px; border: 1px solid #34392f; background: #191c16; color: #bdc2b0; font-size: 12px; line-height: 1.55; }
+.rescan-bar > span { flex: 1 1 260px; }
+.rescan-bar .rescan-error { flex-basis: 100%; color: #ffa48c; }
 .episode-planner-heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin: 28px 0 11px; }
 .episode-planner-heading h3 { margin: 5px 0 0; color: #e4e6d9; font-family: var(--sans-display); font-size: 15px; font-weight: 550; }
 .episode-planner-heading .text-button { margin-bottom: 1px; }

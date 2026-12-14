@@ -49,6 +49,7 @@ export interface BookEpisodePlan {
   title: string
   kind: 'intro' | 'chapter'
   contextExcerpt: string
+  sections?: string[]
   selected: boolean
   projectId: string | null
 }

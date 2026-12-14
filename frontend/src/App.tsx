@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './api'
+import { drawTitleCard, downloadCard } from './titleCard'
 import type { BookEpisodePlan, Brief, ContentType, Project, ProviderSettings, ThumbnailVersion, WorkspaceSection } from './types'
 
 type MainView = 'dashboard' | 'projects' | 'settings'
@@ -214,7 +215,7 @@ function App() {
       setActiveProject(result.series)
       setProjects((items) => sortProjects([...result.projects, ...items.filter((item) => item.id !== result.series.id), result.series]))
       setSaveStatus('saved')
-      setNotice({ message: `Created ${result.projects.length} livestream ${result.projects.length === 1 ? 'project' : 'projects'} with editable local title, description, and thumbnail direction starters.`, kind: 'success' })
+      setNotice({ message: `Created ${result.projects.length} livestream ${result.projects.length === 1 ? 'project' : 'projects'} with editable titles, descriptions and downloadable thumbnails.`, kind: 'success' })
     } catch (error) {
       setNotice({ message: error instanceof Error ? error.message : 'Could not create those episode projects.', kind: 'error' })
     } finally {
@@ -229,9 +230,16 @@ function App() {
 
   async function runProjectAction(action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) {
     if (!activeProject) return
+    if (busy) return
     setBusy(label)
     setNotice(null)
+    if (saveTimer.current) clearTimeout(saveTimer.current)
     try {
+      if (JSON.stringify(activeProject) !== savedFingerprint.current) {
+        const saved = await api.updateProject(activeProject)
+        savedFingerprint.current = JSON.stringify(saved)
+        setSaveStatus('saved')
+      }
       const project = action === 'package'
         ? await api.generatePackage(activeProject.id)
         : action === 'concepts'
@@ -242,10 +250,11 @@ function App() {
       setProjects((items) => sortProjects(items.map((item) => item.id === project.id ? project : item)))
       setSaveStatus('saved')
       setNotice({
-        message: action === 'concepts' ? 'Three local concept directions added. These are creative starters, not AI-generated images.' : 'Local development suggestions are ready to edit.',
+        message: action === 'concepts' ? 'Three thumbnail ideas added.' : 'Your suggestions are ready to edit.',
         kind: 'info',
       })
     } catch (error) {
+      if (JSON.stringify(activeProject) !== savedFingerprint.current) setSaveStatus('error')
       setNotice({ message: error instanceof Error ? error.message : 'That action could not be completed.', kind: 'error' })
     } finally {
       setBusy('')
@@ -598,7 +607,7 @@ function ProjectList({ projects, onOpen, onRename, onDuplicate, onDelete }: {
         <button className="project-row-main" onClick={() => onOpen(project)}>
           <ProjectMark type={project.contentType} />
           <span className="project-row-title"><b>{project.name}</b><small>{project.contentType} <span>·</span> Updated {relativeTime(project.updatedAt)}</small></span>
-          <span className="project-row-status">{project.bookSeries ? <><span className="status-dot ready" /> {project.bookSeries.episodes.length} episodes · {project.bookSeries.episodes.filter((episode) => episode.projectId).length} created</> : project.versions.length > 0 ? <><span className="status-dot ready" /> Thumbnail ready</> : <><span className="status-dot" /> Brief in progress</>}</span>
+          <span className="project-row-status">{project.bookSeries ? <><span className="status-dot ready" /> {project.bookSeries.episodes.length} episodes · {project.bookSeries.episodes.filter((episode) => episode.projectId).length} created</> : (project.versions.length > 0 || (project.contentType === 'Livestream' && project.content.selectedTitle)) ? <><span className="status-dot ready" /> Thumbnail ready</> : <><span className="status-dot" /> Brief in progress</>}</span>
           <ChevronRight size={17} className="row-chevron" />
         </button>
         <div className="row-actions">
@@ -670,18 +679,19 @@ function ProjectWorkspace({ project, section, saveStatus, busy, settings, onSect
   onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
   onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
 }) {
+  const book = allProjects.find(item => item.id === project.seriesParentId)?.bookSeries?.title ?? ''
   return (
     <div className="page workspace-page">
       <div className="workspace-breadcrumb"><button onClick={onBack}><ArrowLeft size={15} /> Projects</button><ChevronRight size={14} /><span>{project.name}</span><span className={`save-state save-${saveStatus}`}>{saveStatus === 'saved' ? <><CheckCircle2 size={13} /> Saved</> : saveStatus === 'saving' ? <><LoaderCircle size={13} className="spin" /> Saving</> : <><CircleHelp size={13} /> Save error</>}</span></div>
       <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{project.contentType.toUpperCase()} PROJECT</div><h1>{project.name} <button className="inline-icon-button" onClick={onRename} aria-label="Rename project"><Pencil size={16} /></button></h1></div>{!project.bookSeries && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}</header>
-      {project.bookSeries ? <BookSeriesWorkspace project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
+      {project.bookSeries ? <BookSeriesWorkspace key={project.id} project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
         <nav className="workflow-nav" aria-label="Project workflow">
           {workflow.map(({ id, label, icon: Icon }, index) => <button key={id} className={`workflow-tab ${section === id ? 'active' : ''} ${index < workflow.findIndex((item) => item.id === section) ? 'complete' : ''}`} onClick={() => onSection(id)}><span className="workflow-index">{index < workflow.findIndex((item) => item.id === section) ? <Check size={13} /> : `0${index + 1}`}</span><Icon size={16} /><span>{label}</span><ChevronRight size={13} className="tab-chevron" /></button>)}
         </nav>
         {section === 'brief' && <BriefSection project={project} onUpdate={onUpdate} onNext={() => onSection('content')} />}
         {section === 'content' && <ContentSection project={project} busy={busy} onUpdate={onUpdate} onAction={onAction} onCopy={onCopy} onNext={() => onSection('thumbnail')} />}
-        {section === 'thumbnail' && <ThumbnailSection project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
-        {section === 'export' && <ExportSection project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
+        {section === 'thumbnail' && <ThumbnailSection book={book} project={project} busy={busy} settings={settings} onUpdate={onUpdate} onAction={onAction} onGenerateImage={onGenerateImage} onSelectVersion={onSelectVersion} onDeleteVersion={onDeleteVersion} onSettings={onSettings} onNext={() => onSection('export')} />}
+        {section === 'export' && <ExportSection book={book} project={project} settings={settings} onCopy={onCopy} onExport={onExport} onDownloadThumbnail={onDownloadThumbnail} onSettings={onSettings} />}
       </>}
       <div className="workspace-footnote"><span className="footnote-mark">SC</span><span>Your work saves as you go.</span><span className="footnote-spacer" />{project.bookSeries ? <button onClick={onBack}>Back to projects</button> : <button onClick={() => onSection('brief')}>Back to brief</button>}<span>·</span><span>Autosave is {saveStatus === 'saved' ? 'up to date' : saveStatus === 'saving' ? 'in progress' : 'paused'}</span></div>
     </div>
@@ -696,8 +706,32 @@ function BookSeriesWorkspace({ project, busy, allProjects, onUpdate, onCreateEpi
   onCreateEpisodes: () => Promise<void>
   onOpenEpisode: (project: Project) => void
 }) {
-  const series = project.bookSeries as NonNullable<Project['bookSeries']>
-  if (!project.bookSeries) return null
+  const [preview, setPreview] = useState<Project['bookSeries']>(null)
+  const [scanning, setScanning] = useState(false)
+  const [scanError, setScanError] = useState('')
+  const series = preview ?? project.bookSeries!
+  const locked = Boolean(preview || scanning || busy)
+
+  async function rescan() {
+    setScanning(true)
+    setScanError('')
+    try {
+      setPreview(await api.previewSeries(project.id))
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : 'Could not reread this book.')
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  function applyPreview() {
+    if (!preview || !project.bookSeries) return
+    const name = preview.title
+    const brief = { ...project.brief, topic: preview.title, summary: `Livestream series based on ${preview.title}.` }
+    onUpdate({ ...project, name, brief, bookSeries: preview })
+    setPreview(null)
+  }
+
   const waiting = series.episodes.filter((episode) => episode.selected && !episode.projectId).length
   const created = series.episodes.filter((episode) => episode.projectId).length
   const allRemainingSelected = series.episodes.every((episode) => episode.projectId || episode.selected)
@@ -708,47 +742,73 @@ function BookSeriesWorkspace({ project, busy, allProjects, onUpdate, onCreateEpi
 
   function addChapter() {
     const number = Math.max(0, ...series.episodes.filter((episode) => episode.kind === 'chapter').map((episode) => episode.number)) + 1
-    const episode = { id: crypto.randomUUID(), number, title: `Chapter ${number} — Add chapter title`, kind: 'chapter' as const, contextExcerpt: '', selected: true, projectId: null }
+    const episode = { id: crypto.randomUUID(), number, title: `Chapter ${number}: `, kind: 'chapter' as const, contextExcerpt: '', selected: true, projectId: null }
     onUpdate({ ...project, bookSeries: { ...series, episodes: [...series.episodes, episode] } })
   }
 
   return <section className="content-section book-series-section">
-    <div className="section-lead split-lead book-series-lead"><div><div className="eyebrow">BOOK SERIES / EPISODE PLANNER</div><h2>Turn the book into a livestream series.</h2><p>Review the introduction and detected chapters. Each selected episode becomes its own editable project with title, description, and visual direction starters.</p></div><button className="button button-secondary" onClick={addChapter}><Plus size={15} /> Add a missed chapter</button></div>
+    <div className="section-lead split-lead book-series-lead"><div><div className="eyebrow">BOOK SERIES / EPISODE PLANNER</div><h2>Turn the book into a livestream series.</h2><p>Start with the preface, then create a livestream for each chapter. You can edit every title before creating the projects.</p></div><button className="button button-secondary" disabled={locked} onClick={addChapter}><Plus size={15} /> Add a missed chapter</button></div>
     <div className="book-source-bar"><span className="book-source-icon"><BookOpen size={19} /></span><div className="book-source-main"><div className="eyebrow">SOURCE BOOK</div><b>{series.title}</b><span>{series.author ? `by ${series.author} · ` : ''}{series.sourceFilename} · {series.sourceFormat}</span></div><div className="book-series-counts"><div><b>{series.episodes.length}</b><span>episodes</span></div><div><b>{created}</b><span>created</span></div></div></div>
-    <div className="episode-planner-heading"><div><div className="eyebrow">EPISODE PLAN</div><h3>{waiting ? `${waiting} ready to create` : 'Your episode projects are ready'}</h3></div><button className="text-button" onClick={() => onUpdate({ ...project, bookSeries: { ...series, episodes: series.episodes.map((episode) => ({ ...episode, selected: episode.projectId ? episode.selected : !allRemainingSelected })) } })} disabled={busy === 'episodes' || created === series.episodes.length}>{allRemainingSelected ? 'Clear remaining' : 'Select all remaining'}</button></div>
+    {created === 0 && <div className="rescan-bar">
+      {preview ? <>
+        <span role="status">Review the new plan below. Applying it replaces the book title, draft titles and selections.</span>
+        <button className="text-button" onClick={() => setPreview(null)}>Cancel</button>
+        <button className="button button-primary" onClick={applyPreview}>Use this plan</button>
+      </> : <>
+        <span>Missing or incorrect chapters? Preview a fresh list from the saved book.</span>
+        <button className="text-button" disabled={locked} onClick={() => void rescan()}>
+          {scanning ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
+          {scanning ? 'Reading book…' : 'Rescan book'}
+        </button>
+      </>}
+      {scanError && <span className="rescan-error" role="alert">{scanError}</span>}
+    </div>}
+    <div className="episode-planner-heading">
+      <div><div className="eyebrow">{preview ? 'PREVIEW' : 'EPISODE PLAN'}</div>
+        <h3>{preview ? `${series.episodes.length} livestreams` : waiting ? `${waiting} ready to create` : created === series.episodes.length ? 'Your episode projects are ready' : 'Select episodes to create'}</h3>
+      </div>
+      {!preview && <button className="text-button" onClick={() => onUpdate({ ...project, bookSeries: { ...series, episodes: series.episodes.map((episode) => ({ ...episode, selected: episode.projectId ? episode.selected : !allRemainingSelected })) } })} disabled={locked || created === series.episodes.length}>{allRemainingSelected ? 'Clear remaining' : 'Select all remaining'}</button>}
+    </div>
     <div className="episode-list">{series.episodes.map((episode, index) => {
       const linkedProject = episode.projectId ? allProjects.find((item) => item.id === episode.projectId) : undefined
       const isCreated = Boolean(episode.projectId)
       return <article className={`episode-row ${episode.selected ? 'is-selected' : ''} ${isCreated ? 'is-created' : ''}`} key={episode.id}>
-        <label className="episode-checkbox" aria-label={`${episode.selected ? 'Deselect' : 'Select'} ${episode.title}`}><input type="checkbox" checked={episode.selected} disabled={isCreated} onChange={(event) => updateEpisode(episode.id, { selected: event.target.checked })} /><span className="custom-check">{episode.selected && <Check size={12} />}</span></label>
+        <label className="episode-checkbox" aria-label={`${episode.selected ? 'Deselect' : 'Select'} ${episode.title}`}><input type="checkbox" checked={episode.selected} disabled={locked || isCreated} onChange={(event) => updateEpisode(episode.id, { selected: event.target.checked })} /><span className="custom-check">{episode.selected && <Check size={12} />}</span></label>
         <div className="episode-index">{episode.kind === 'intro' ? <span>INTRO</span> : String(index).padStart(2, '0')}</div>
-        <div className="episode-detail"><div className="episode-topline"><span className={`episode-kind ${episode.kind}`}>{episode.kind === 'intro' ? 'PREFACE / INTRODUCTION' : `CHAPTER ${episode.number}`}</span>{isCreated && <span className="episode-created-label"><CheckCircle2 size={12} /> PROJECT CREATED</span>}</div><input className="episode-title-input" maxLength={140} aria-label={`Episode ${index + 1} title`} value={episode.title} disabled={isCreated} onChange={(event) => updateEpisode(episode.id, { title: event.target.value })} />{episode.contextExcerpt ? <p className="episode-context">{episode.contextExcerpt.slice(0, 260)}{episode.contextExcerpt.length > 260 ? '…' : ''}</p> : <p className="episode-context episode-no-context">No text excerpt detected. Add the chapter title and episode context after creating the project.</p>}</div>
+        <div className="episode-detail"><div className="episode-topline"><span className={`episode-kind ${episode.kind}`}>{episode.kind === 'intro' ? 'PREFACE / INTRODUCTION' : `CHAPTER ${episode.number}`}</span>{isCreated && <span className="episode-created-label"><CheckCircle2 size={12} /> PROJECT CREATED</span>}</div><input className="episode-title-input" maxLength={140} placeholder="Enter a title" aria-label={`Episode ${index + 1} title`} value={episode.title} disabled={locked || isCreated} onChange={(event) => updateEpisode(episode.id, { title: event.target.value })} />{episode.sections?.length ? <p className="episode-context">{episode.sections.join(" · ")}</p> : episode.contextExcerpt ? <p className="episode-context">{episode.contextExcerpt.slice(0, 260)}{episode.contextExcerpt.length > 260 ? '…' : ''}</p> : <p className="episode-context episode-no-context">Add notes in the livestream brief after creating the project.</p>}</div>
         <div className="episode-row-action">{linkedProject ? <button className="button button-secondary episode-open" onClick={() => onOpenEpisode(linkedProject)}><Pencil size={14} /> Open project <ArrowRight size={14} /></button> : <span className="episode-draft-label">{episode.selected ? 'Included' : 'Skipped'}</span>}</div>
       </article>
     })}</div>
-    <div className="episode-plan-footer"><div className="episode-footer-note"><CheckCircle2 size={15} /><span>Titles can be edited here. Copy and thumbnail directions are ready to refine inside each livestream project.</span></div><button className="button button-primary" disabled={busy === 'episodes' || waiting === 0} onClick={() => void onCreateEpisodes()}>{busy === 'episodes' ? <LoaderCircle size={16} className="spin" /> : <Radio size={16} />}{busy === 'episodes' ? 'Creating projects…' : `Create ${waiting} livestream ${waiting === 1 ? 'project' : 'projects'}`}<ArrowRight size={15} /></button></div>
+    {!preview && <div className="episode-plan-footer"><div className="episode-footer-note"><CheckCircle2 size={15} /><span>Titles can be edited here. Copy and thumbnail directions are ready to refine inside each livestream project.</span></div><button className="button button-primary" disabled={locked || waiting === 0} onClick={() => void onCreateEpisodes()}>{busy === 'episodes' ? <LoaderCircle size={16} className="spin" /> : <Radio size={16} />}{busy === 'episodes' ? 'Creating projects…' : `Create ${waiting} livestream ${waiting === 1 ? 'project' : 'projects'}`}<ArrowRight size={15} /></button></div>}
   </section>
 }
 
 function BriefSection({ project, onUpdate, onNext }: { project: Project; onUpdate: (project: Project) => void; onNext: () => void }) {
+  const live = project.contentType === 'Livestream'
+  const topic = project.brief.topic.trim().replace(/\.$/, '')
+  const introTitle = topic + ' | Preface and Intro'
   function updateField(field: keyof Brief, value: string) {
     const brief = { ...project.brief, [field]: value }
     onUpdate({ ...project, brief, ...(field === 'topic' && value.trim() ? { name: value } : {}) })
   }
   return (
     <section className="content-section brief-section">
-      <div className="section-lead"><div className="eyebrow">01 / THE IDEA</div><h2>Start with the story.</h2><p>Capture the part you know. Leave the rest open for later.</p></div>
+      <div className="section-lead"><div className="eyebrow">01 / THE IDEA</div><h2>{live ? 'Plan your livestream.' : 'Start with the story.'}</h2><p>{live ? 'Start with the title. Add your notes below if you have them.' : 'Capture the part you know. Leave the rest open for later.'}</p></div>
       <div className="form-layout">
         <div className="form-main">
           <label className="field-label" htmlFor="brief-topic">Working title or topic <span>Required</span></label>
           <input id="brief-topic" className="text-input text-input-large" value={project.brief.topic} maxLength={140} placeholder="What are you making?" onChange={(event) => updateField('topic', event.target.value)} />
+          {live && !project.seriesParentId && topic && !topic.includes('|') && !/preface/i.test(topic) && introTitle.length <= 140 &&
+            <button type="button" className="text-button" onClick={() => updateField('topic', introTitle)}>
+              <BookOpen size={14} /> Add “| Preface and Intro”
+            </button>}
           <label className="field-label field-spaced" htmlFor="brief-summary">The short version <span>Optional</span></label>
-          <textarea id="brief-summary" className="text-area" rows={4} maxLength={3000} value={project.brief.summary} placeholder="What's the core idea? What do you want people to understand, feel, or do?" onChange={(event) => updateField('summary', event.target.value)} />
+          <textarea id="brief-summary" className="text-area" rows={4} maxLength={3000} value={project.brief.summary} placeholder={live ? "What are you reading or working on today?" : "What’s the core idea?"} onChange={(event) => updateField('summary', event.target.value)} />
           <div className="char-count">{project.brief.summary.length} / 3,000</div>
           <label className="field-label field-spaced" htmlFor="brief-points">Talking points or agenda <span>Optional</span></label>
-          <textarea id="brief-points" className="text-area" rows={4} maxLength={3000} value={project.brief.talkingPoints} placeholder="A few beats, questions, or details you want to cover" onChange={(event) => updateField('talkingPoints', event.target.value)} />
-          <div className="form-two-columns">
-            <div><label className="field-label field-spaced" htmlFor="brief-audience">Who is it for? <span>Optional</span></label><input id="brief-audience" className="text-input" value={project.brief.audience} placeholder="e.g. First-time camera buyers" onChange={(event) => updateField('audience', event.target.value)} /></div>
+          <textarea id="brief-points" className="text-area" rows={4} maxLength={3000} value={project.brief.talkingPoints} placeholder="One section or topic per line" onChange={(event) => updateField('talkingPoints', event.target.value)} />
+          <div className={live ? undefined : 'form-two-columns'}>
+            {!live && <div><label className="field-label field-spaced" htmlFor="brief-audience">Who is it for? <span>Optional</span></label><input id="brief-audience" className="text-input" value={project.brief.audience} placeholder="e.g. First-time camera buyers" onChange={(event) => updateField('audience', event.target.value)} /></div>}
             <div><label className="field-label field-spaced" htmlFor="brief-tone">Tone <span>Optional</span></label><input id="brief-tone" className="text-input" value={project.brief.tone} placeholder="e.g. Curious, grounded, playful" onChange={(event) => updateField('tone', event.target.value)} /></div>
           </div>
           <label className="field-label field-spaced" htmlFor="brief-keywords">Words or phrases to keep in mind <span>Optional</span></label>
@@ -756,7 +816,7 @@ function BriefSection({ project, onUpdate, onNext }: { project: Project; onUpdat
           <label className="field-label field-spaced" htmlFor="brief-links">Reference links <span>Optional</span></label>
           <textarea id="brief-links" className="text-area" rows={2} value={project.brief.referenceLinks} placeholder="Paste URLs that help explain the idea" onChange={(event) => updateField('referenceLinks', event.target.value)} />
         </div>
-        <aside className="brief-aside"><div className="aside-card aside-guidance"><div className="aside-icon"><Sparkles size={16} /></div><div className="eyebrow">A NOTE FOR LATER</div><b>Keep the promise clear.</b><p>One specific reason to watch is more useful than a long list of details.</p></div><div className="aside-facts"><div><span>CONTENT TYPE</span><b>{project.contentType}</b></div><div><span>CREATED</span><b>{new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(project.createdAt * 1000))}</b></div></div></aside>
+        <aside className="brief-aside"><div className="aside-card aside-guidance"><div className="aside-icon"><Sparkles size={16} /></div><div className="eyebrow">A NOTE FOR LATER</div><b>{live ? 'Keep the title simple.' : 'Start with one idea.'}</b><p>{live ? 'Use the chapter name first. Add the book title after a | if you want more context.' : 'Focus on the main point you want to cover.'}</p></div><div className="aside-facts"><div><span>CONTENT TYPE</span><b>{project.contentType}</b></div><div><span>CREATED</span><b>{new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(project.createdAt * 1000))}</b></div></div></aside>
       </div>
       <SectionFooter label="Next: content package" onNext={onNext} />
     </section>
@@ -769,15 +829,17 @@ function ContentSection({ project, busy, onUpdate, onAction, onCopy, onNext }: {
   onCopy: (text: string, label?: string) => Promise<void>; onNext: () => void
 }) {
   const content = project.content
+  const live = project.contentType === 'Livestream'
+  const showComment = !live || Boolean(content.pinnedComment)
   function setContent(field: keyof typeof content, value: string | string[]) { onUpdate({ ...project, content: { ...content, [field]: value } }) }
   return (
     <section className="content-section package-section">
-      <div className="section-lead split-lead"><div><div className="eyebrow">02 / THE PACKAGE</div><h2>Give the idea its words.</h2><p>Shape a title and supporting copy that sound like you.</p></div><button className="button button-secondary" onClick={() => void onAction('package', 'package')} disabled={busy === 'package'}>{busy === 'package' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Generate suggestions</button></div>
-      <div className="provider-note"><Sparkles size={14} /><span>Local development suggestions</span><span className="note-divider">·</span><span>Rule-based starters, not AI-generated copy</span></div>
+      <div className="section-lead split-lead"><div><div className="eyebrow">02 / THE PACKAGE</div><h2>{live ? 'Livestream details' : 'Give the idea its words.'}</h2><p>{live ? 'Choose a title and edit your description and agenda.' : 'Shape a title and supporting copy that sound like you.'}</p></div><button className="button button-secondary" onClick={() => void onAction('package', 'package')} disabled={busy === 'package'}>{busy === 'package' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Generate suggestions</button></div>
+      <div className="provider-note"><Sparkles size={14} /><span>{live ? 'Your title comes first. Choose an option with | for extra context.' : 'Rule-based suggestions from your brief'}</span></div>
       <div className="package-card">
-        <div className="package-card-head"><div><div className="eyebrow">01 / TITLE IDEAS</div><h3>Choose a clear promise.</h3></div><button className="text-button" onClick={() => void onAction('title', 'title')} disabled={busy === 'title'}>{busy === 'title' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div>
+        <div className="package-card-head"><div><div className="eyebrow">01 / TITLE IDEAS</div><h3>Choose a title.</h3></div><button className="text-button" onClick={() => void onAction('title', 'title')} disabled={busy === 'title'}>{busy === 'title' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div>
         <div className="title-ideas">
-          {content.titleIdeas.length ? content.titleIdeas.map((idea, index) => <button key={`${idea}-${index}`} className={`title-idea ${content.selectedTitle === idea ? 'selected' : ''}`} onClick={() => { setContent('selectedTitle', idea) }}><span className="radio-indicator">{content.selectedTitle === idea && <span />}</span><span>{idea}</span>{content.selectedTitle === idea && <span className="recommended-mark"><Check size={13} /> PICKED</span>}</button>) : <div className="section-empty"><p>Start with a few title directions built around your brief.</p><button className="text-button" onClick={() => void onAction('package', 'package')}><Sparkles size={14} /> Generate a first pass</button></div>}
+          {content.titleIdeas.length ? content.titleIdeas.map((idea, index) => <button key={`${idea}-${index}`} className={`title-idea ${content.selectedTitle === idea ? 'selected' : ''}`} onClick={() => { setContent('selectedTitle', idea) }}><span className="radio-indicator">{content.selectedTitle === idea && <span />}</span><span>{idea}</span>{content.selectedTitle === idea && <span className="recommended-mark"><Check size={13} /> PICKED</span>}</button>) : <div className="section-empty"><p>Use your working title or add a detail after it.</p><button className="text-button" onClick={() => void onAction('package', 'package')}><Sparkles size={14} /> Generate a first pass</button></div>}
         </div>
         <label className="field-label field-spaced" htmlFor="selected-title">Selected title <span>Editable</span></label><div className="input-with-action"><input id="selected-title" className="text-input" value={content.selectedTitle} placeholder="Select a title idea or write your own" onChange={(event) => setContent('selectedTitle', event.target.value)} /><button className="icon-button" onClick={() => void onCopy(content.selectedTitle, 'Title')} aria-label="Copy selected title"><Copy size={15} /></button></div>
       </div>
@@ -785,34 +847,67 @@ function ContentSection({ project, busy, onUpdate, onAction, onCopy, onNext }: {
         <div className="package-card-head"><div><div className="eyebrow">02 / DESCRIPTION</div><h3>Set the context.</h3></div><div className="card-actions"><button className="text-button" onClick={() => void onAction('description', 'description')} disabled={busy === 'description'}>{busy === 'description' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button><button className="icon-button" onClick={() => void onCopy(content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div></div>
         <textarea className="text-area content-copy-area" rows={7} value={content.description} placeholder="A concise, natural description will appear here. You can edit every line." onChange={(event) => setContent('description', event.target.value)} />
       </div>
-      <div className="package-grid">
-        <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">03 / PINNED COMMENT</div><h3>Keep the conversation open.</h3></div><div className="card-actions"><button className="text-button" onClick={() => void onAction('comment', 'comment')} disabled={busy === 'comment'}>{busy === 'comment' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button><button className="icon-button" onClick={() => void onCopy(content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div></div><textarea className="text-area" rows={4} value={content.pinnedComment} placeholder="An optional question to pin under the video" onChange={(event) => setContent('pinnedComment', event.target.value)} /></div>
-        <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">04 / {project.contentType === 'Livestream' ? 'AGENDA' : 'CHAPTER OUTLINE'}</div><h3>Make the flow visible.</h3></div><button className="text-button" onClick={() => void onAction('agenda', 'agenda')} disabled={busy === 'agenda'}>{busy === 'agenda' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div><textarea className="text-area" rows={4} value={content.agendaOrChapters} placeholder="Optional agenda or chapter outline" onChange={(event) => setContent('agendaOrChapters', event.target.value)} /></div>
+      <div className={showComment ? 'package-grid' : undefined}>
+        {showComment && <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">03 / PINNED COMMENT</div><h3>Optional comment.</h3></div><div className="card-actions">{!live && <button className="text-button" onClick={() => void onAction('comment', 'comment')} disabled={busy === 'comment'}>{busy === 'comment' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button>}<button className="icon-button" onClick={() => void onCopy(content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div></div><textarea className="text-area" rows={4} value={content.pinnedComment} placeholder="Add a note to pin" onChange={(event) => setContent('pinnedComment', event.target.value)} /></div>}
+        <div className="package-card"><div className="package-card-head"><div><div className="eyebrow">{showComment ? '04' : '03'} / {live ? 'AGENDA' : 'CHAPTER OUTLINE'}</div><h3>{live ? 'Session notes' : 'Chapter outline'}</h3></div><button className="text-button" onClick={() => void onAction('agenda', 'agenda')} disabled={busy === 'agenda'}>{busy === 'agenda' ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={14} />} Regenerate</button></div><textarea className="text-area" rows={4} value={content.agendaOrChapters} placeholder="Optional agenda or chapter outline" onChange={(event) => setContent('agendaOrChapters', event.target.value)} /></div>
       </div>
-      <div className="tags-card"><div><div className="eyebrow">05 / KEYWORDS</div><h3>Useful search terms.</h3></div><div className="tag-content"><input className="tag-input" aria-label="Editable keywords, separated by commas" value={content.tags.join(', ')} placeholder="Add keywords, separated by commas" onChange={(event) => setContent('tags', event.target.value.split(',').map((tag) => tag.trim()).filter(Boolean))} /><div className="tag-actions"><button className="text-button" onClick={() => void onAction('tags', 'tags')} disabled={busy === 'tags'}>{busy === 'tags' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />} Refresh</button><button className="icon-button" onClick={() => void onCopy(content.tags.join(', '), 'Tags')} aria-label="Copy tags"><Copy size={14} /></button></div></div></div>
+      <div className="tags-card"><div><div className="eyebrow">{showComment ? '05' : '04'} / KEYWORDS</div><h3>Useful search terms.</h3></div><div className="tag-content"><input className="tag-input" aria-label="Editable keywords, separated by commas" value={content.tags.join(', ')} placeholder="Add keywords, separated by commas" onChange={(event) => setContent('tags', event.target.value.split(',').map((tag) => tag.trim()).filter(Boolean))} /><div className="tag-actions"><button className="text-button" onClick={() => void onAction('tags', 'tags')} disabled={busy === 'tags'}>{busy === 'tags' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />} Refresh</button><button className="icon-button" onClick={() => void onCopy(content.tags.join(', '), 'Tags')} aria-label="Copy tags"><Copy size={14} /></button></div></div></div>
       <SectionFooter label="Next: thumbnail studio" onNext={onNext} />
     </section>
   )
 }
 
-function ThumbnailSection({ project, busy, settings, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onSettings, onNext }: {
-  project: Project; busy: string; settings: ProviderSettings | null; onUpdate: (project: Project) => void
+function LivestreamCard({ project, book }: { project: Project; book: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
+  const style = (project.concepts.find(item => item.id === project.selectedConceptId) ?? project.concepts[0])?.name ?? 'Title card'
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (canvas.current) drawTitleCard(canvas.current, title, book, style)
+  }, [title, book, style])
+
+  function download(format: 'png' | 'jpeg') {
+    if (!canvas.current) return
+    try {
+      downloadCard(canvas.current, title, format)
+      setError('')
+    } catch {
+      setError('Could not download this image. Try another browser.')
+    }
+  }
+  return <>
+    <canvas className="livestream-card" width={1280} height={720} ref={canvas} aria-label={title} role="img" />
+    <div className="export-download-actions">
+      <button className="button button-secondary" onClick={() => download('png')}><Download size={15} /> Download PNG</button>
+      <button className="button button-secondary" onClick={() => download('jpeg')}><Download size={15} /> Download JPEG</button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </>
+}
+
+function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onSettings, onNext }: {
+  book: string; project: Project; busy: string; settings: ProviderSettings | null; onUpdate: (project: Project) => void
   onAction: (action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) => Promise<void>
   onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onSettings: () => void; onNext: () => void
 }) {
+  const live = project.contentType === 'Livestream'
+  const hasCards = live && project.concepts.some(item => item.name === 'Title card')
   const selected = project.concepts.find((concept) => concept.id === project.selectedConceptId) || project.concepts[0]
+  const previewCard = live && ['Title card', 'Notebook', 'Index tab'].includes(selected?.name)
   const selectedIndex = Math.max(0, project.concepts.findIndex((concept) => concept.id === selected?.id))
   const [promptOpen, setPromptOpen] = useState(false)
   function selectConcept(id: string) { onUpdate({ ...project, selectedConceptId: id }) }
   return (
     <section className="content-section thumbnail-section">
-      <div className="section-lead split-lead"><div><div className="eyebrow">03 / THUMBNAIL STUDIO</div><h2>Find the visual idea.</h2><p>Start with a direction. Keep the frame simple, clear, and compelling.</p></div><button className="button button-secondary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} {project.concepts.length ? 'Explore 3 more directions' : 'Generate directions'}</button></div>
-      <div className="provider-note"><span className="local-pill"><span className="provider-dot" /> LOCAL STARTERS</span><span>Concepts are structured prompts, not AI-generated art.</span></div>
+      <div className="section-lead split-lead"><div><div className="eyebrow">03 / THUMBNAIL STUDIO</div><h2>{live ? 'Livestream thumbnail' : 'Find the visual idea.'}</h2><p>{live ? 'Choose a layout for the title you selected in Content.' : 'Start with a direction. Keep the frame simple, clear, and compelling.'}</p></div>{!hasCards && <button className="button button-secondary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} {live ? 'Create title cards' : project.concepts.length ? 'Explore 3 more directions' : 'Generate directions'}</button>}</div>
+      {live ? <div className="provider-note"><Download size={14} /> Free title cards · 1280 × 720 · Created in your browser</div> : <div className="provider-note"><span className="local-pill"><span className="provider-dot" /> LOCAL STARTERS</span><span>Concepts are structured prompts, not AI-generated art.</span></div>}
       {selected ? <div className="thumbnail-workspace">
         <div className="thumbnail-main-column">
-          <div className="thumbnail-preview-head"><div><span className="eyebrow">DIRECTION PREVIEW</span><h3>{selected.name}</h3></div><span className="aspect-label">16:9 <span>·</span> SKETCH</span></div>
-          <ConceptArtwork concept={selected} index={selectedIndex} />
-          <div className="sketch-caption"><span><span className="sketch-caption-dot" /> Layout sketch only</span><span>This is not an image export</span></div>
+          <div className="thumbnail-preview-head"><div><span className="eyebrow">DIRECTION PREVIEW</span><h3>{selected.name}</h3></div><span className="aspect-label">16:9 <span>·</span> {previewCard ? '1280 × 720' : 'SKETCH'}</span></div>
+          {previewCard ? <LivestreamCard project={project} book={book} /> : <>
+            <ConceptArtwork concept={selected} index={selectedIndex} />
+            <div className="sketch-caption"><span><span className="sketch-caption-dot" /> Layout sketch only</span><span>This is not an image export</span></div>
+          </>}
           <div className="concept-explanation"><div className="eyebrow">WHY IT COULD WORK</div><p>{selected.promise}</p></div>
           <div className="thumbnail-checks"><div className="eyebrow">FRAME GUIDANCE</div><div className="guidance-row"><span><CheckCircle2 size={15} /> 16:9 target frame</span><span><CheckCircle2 size={15} /> One main focal point</span><span><CheckCircle2 size={15} /> Short text suggestion</span></div><p>These are prompt-level reminders. No image has been measured or checked.</p></div>
         </div>
@@ -825,9 +920,9 @@ function ThumbnailSection({ project, busy, settings, onUpdate, onAction, onGener
           <div className="direction-detail"><div className="eyebrow">THE COMPOSITION</div><p>{selected.composition}</p><div className="detail-divider" /><div className="detail-label">MAIN SUBJECT</div><p>{selected.mainSubject}</p><div className="detail-divider" /><div className="detail-label">LIGHT & COLOR</div><p>{selected.lightingColor}</p><button className="text-button prompt-toggle" onClick={() => setPromptOpen(!promptOpen)}>{promptOpen ? 'Hide full prompt' : 'View full prompt'} <ChevronDown size={14} className={promptOpen ? 'rotate' : ''} /></button>{promptOpen && <div className="prompt-box">{selected.generationPrompt}</div>}</div>
         </aside>
       </div> : <div className="concept-empty"><div className="concept-empty-art"><div className="empty-art-ring" /><div className="empty-art-block" /><span>VISUAL<br />DIRECTION</span></div><div className="concept-empty-copy"><div className="eyebrow">A GOOD FRAME STARTS WITH ONE IDEA</div><h3>Choose a visual anchor.</h3><p>Generate three deliberately different directions: a hero object, a scene, and a visual contrast. Pick one to explore in detail.</p><button className="button button-primary" onClick={() => void onAction('concepts', 'concepts')} disabled={busy === 'concepts'}>{busy === 'concepts' ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Generate 3 directions <ArrowRight size={15} /></button></div></div>}
-      <div className="image-provider-callout"><div className="provider-callout-icon"><ImageIcon size={18} /></div><div className="provider-callout-copy"><div className="provider-callout-title">Image generation needs a server provider.</div><p>{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</p>{settings?.missingEnvironmentVariables.length ? <div className="env-tags">{settings.missingEnvironmentVariables.map((name) => <code key={name}>{name}</code>)}</div> : null}</div><button className="text-button" onClick={onSettings}>Provider setup <ArrowUpRight size={14} /></button></div>
+      {(!live || settings?.imageProviderConfigured) && <div className="image-provider-callout"><div className="provider-callout-icon"><ImageIcon size={18} /></div><div className="provider-callout-copy"><div className="provider-callout-title">Image generation needs a server provider.</div><p>{settings?.imageProviderMessage || 'No image generation adapter is connected on this server.'}</p>{settings?.missingEnvironmentVariables.length ? <div className="env-tags">{settings.missingEnvironmentVariables.map((name) => <code key={name}>{name}</code>)}</div> : null}</div><button className="text-button" onClick={onSettings}>Provider setup <ArrowUpRight size={14} /></button></div>}
       {project.versions.length > 0 && <div className="version-review"><div className="version-review-head"><div><div className="eyebrow">GENERATED VERSIONS</div><h3>Compare and choose a final.</h3></div><span>{String(project.versions.length).padStart(2, '0')} saved</span></div><div className="version-grid">{project.versions.map((version, index) => <article className={`version-card ${project.selectedThumbnailVersionId === version.id ? 'is-final' : ''}`} key={version.id}><div className="version-image"><img src={version.imageUrlOrStorageKey} alt={`Thumbnail version ${index + 1}`} /><span>V{String(index + 1).padStart(2, '0')}</span></div><div className="version-card-footer"><div><b>{project.concepts.find((concept) => concept.id === version.conceptId)?.name || 'Thumbnail direction'}</b><small>{relativeTime(version.createdAt)}</small></div><div className="version-actions"><button className={`text-button ${project.selectedThumbnailVersionId === version.id ? 'final-tag' : ''}`} onClick={() => void onSelectVersion(version.id)} disabled={busy === 'select-version'}>{project.selectedThumbnailVersionId === version.id ? <><Check size={13} /> Final</> : 'Set as final'}</button><button className="icon-button danger-icon" onClick={() => void onDeleteVersion(version.id)} aria-label={`Delete thumbnail version ${index + 1}`} title="Delete version"><Trash2 size={13} /></button></div></div><details className="version-prompt"><summary>Prompt & settings</summary><p>{version.prompt}</p><code>{version.generationSettings}</code></details></article>)}</div></div>}
-      <div className="refinement-card"><div className="refinement-copy"><div className="eyebrow">REFINE THE DIRECTION</div><h3>What would you change?</h3><p>Your instruction is saved with the project and ready for the provider adapter.</p></div><textarea className="text-area refinement-input" rows={2} value={project.refinementInstruction} placeholder="Make the object larger, simplify the background, shift the light warmer…" onChange={(event) => onUpdate({ ...project, refinementInstruction: event.target.value })} /><div className="refinement-actions"><span><CircleHelp size={14} /> Refinement text is saved; generation is not available yet.</span><button className="button button-disabled" onClick={() => void onGenerateImage(selected.id, project.refinementInstruction)} disabled={!settings?.imageProviderConfigured || busy === 'image'} title="Connect a server-side image provider in Settings to generate an image.">{busy === 'image' ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Generate image <span className="required-label">Provider required</span></button></div></div>
+      {(!live || settings?.imageProviderConfigured) && <div className="refinement-card"><div className="refinement-copy"><div className="eyebrow">REFINE THE DIRECTION</div><h3>What would you change?</h3><p>Your instruction is saved with the project and ready for the provider adapter.</p></div><textarea className="text-area refinement-input" rows={2} value={project.refinementInstruction} placeholder="Make the object larger, simplify the background, shift the light warmer…" onChange={(event) => onUpdate({ ...project, refinementInstruction: event.target.value })} /><div className="refinement-actions"><span><CircleHelp size={14} /> Refinement text is saved; generation is not available yet.</span><button className="button button-disabled" onClick={() => void onGenerateImage(selected.id, project.refinementInstruction)} disabled={!settings?.imageProviderConfigured || busy === 'image'} title="Connect a server-side image provider in Settings to generate an image.">{busy === 'image' ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Generate image <span className="required-label">Provider required</span></button></div></div>}
       <SectionFooter label="Next: export" onNext={onNext} />
     </section>
   )
@@ -842,19 +937,26 @@ function ConceptArtwork({ concept, index }: { concept: Project['concepts'][numbe
   </div>
 }
 
-function ExportSection({ project, settings, onCopy, onExport, onDownloadThumbnail, onSettings }: {
-  project: Project; settings: ProviderSettings | null; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
+function ExportSection({ book, project, settings, onCopy, onExport, onDownloadThumbnail, onSettings }: {
+  book: string; project: Project; settings: ProviderSettings | null; onCopy: (text: string, label?: string) => Promise<void>; onExport: () => void; onDownloadThumbnail: (version: ThumbnailVersion, mime: 'image/png' | 'image/jpeg') => Promise<void>; onSettings: () => void
 }) {
   const finalVersion = project.versions.find((version) => version.id === project.selectedThumbnailVersionId)
+  const useCard = project.contentType === 'Livestream' && !finalVersion
   return (
     <section className="content-section export-section">
       <div className="section-lead"><div className="eyebrow">04 / EXPORT</div><h2>Ready when you are.</h2><p>Copy your finished words or download a bundle to keep the whole brief together.</p></div>
       <div className="export-layout">
         <div className="export-main">
-          <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>
-          <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div></div>
+          {useCard ? <div className="export-card final-thumbnail-card">
+            <div className="export-card-head">
+              <div><div className="eyebrow">LIVESTREAM THUMBNAIL</div><h3>Title card</h3></div>
+              <span className="export-status ready">1280 × 720</span>
+            </div>
+            <LivestreamCard project={project} book={book} />
+          </div> : <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>}
+          <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div>{project.content.pinnedComment && <div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div>}</div>
         </div>
-        <aside className="export-aside"><div className="export-bundle-card"><span className="bundle-icon"><FileText size={20} /></span><div className="eyebrow">YOUR PROJECT, IN ONE FILE</div><h3>Take the whole brief.</h3><p>Download your brief, copy, visual directions, and prompts as a JSON project bundle.</p><button className="button button-primary" onClick={onExport}><Download size={16} /> Download project bundle</button><small>Images are included only after a provider generates and stores them.</small></div><div className="export-status-card"><div className="eyebrow">IMAGE PROVIDER</div><div className="provider-status-line"><span className={`provider-dot ${settings?.imageProviderConfigured ? 'ready' : ''}`} /><b>{settings?.imageProviderConfigured ? 'Connected' : 'Setup needed'}</b></div><p>{settings?.imageProviderConfigured ? settings.imageProviderMessage : 'PNG and JPEG export unlock after an image provider adapter is connected.'}</p><button className="text-button" onClick={onSettings}>Open settings <ArrowUpRight size={14} /></button></div></aside>
+        <aside className="export-aside"><div className="export-bundle-card"><span className="bundle-icon"><FileText size={20} /></span><div className="eyebrow">YOUR PROJECT, IN ONE FILE</div><h3>Take the whole brief.</h3><p>Download your brief, copy, visual directions, and prompts as a JSON project bundle.</p><button className="button button-primary" onClick={onExport}><Download size={16} /> Download project bundle</button><small>Download your image separately.</small></div>{!useCard && <div className="export-status-card"><div className="eyebrow">IMAGE PROVIDER</div><div className="provider-status-line"><span className={`provider-dot ${settings?.imageProviderConfigured ? 'ready' : ''}`} /><b>{settings?.imageProviderConfigured ? 'Connected' : 'Setup needed'}</b></div><p>{settings?.imageProviderConfigured ? settings.imageProviderMessage : 'PNG and JPEG export unlock after an image provider adapter is connected.'}</p><button className="text-button" onClick={onSettings}>Open settings <ArrowUpRight size={14} /></button></div>}</aside>
       </div>
     </section>
   )
