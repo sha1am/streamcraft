@@ -13,7 +13,7 @@ RUN cargo build --locked --release --manifest-path backend/Cargo.toml
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates \
+    && apt-get install --yes --no-install-recommends ca-certificates poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/backend
 COPY --from=backend-build /app/backend/target/release/streamcraft-api /usr/local/bin/streamcraft-api

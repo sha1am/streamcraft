@@ -1,6 +1,7 @@
 use epub_parser::Epub;
 use regex::Regex;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
+use std::process::{Command, Stdio};
 use zip::ZipArchive;
 
 const MAX_ZIP_ENTRIES: usize = 4_000;
@@ -26,11 +27,7 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
             if !bytes.starts_with(b"%PDF-") {
                 return Err("This file does not have a valid PDF header.".into());
             }
-            let pages = pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|_| {
-                "Could not read text from this PDF. It may be damaged or password protected."
-                    .to_owned()
-            })?;
-            let pages = pages.into_iter().collect::<Vec<_>>();
+            let pages = extract_pdf_pages(bytes)?;
             (String::new(), String::new(), pages, Vec::new(), "PDF")
         }
         "epub" => {
@@ -77,6 +74,65 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
         intro_excerpt,
         chapters,
     })
+}
+
+fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if let Some(pages) = extract_pdf_pages_with_poppler(bytes)? {
+        return Ok(pages);
+    }
+
+    std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+        .map_err(|_| {
+            "This PDF uses a font or encoding Streamcraft could not read. Try exporting it as a text-based PDF and upload it again.".to_owned()
+        })?
+        .map(|pages| pages.into_iter().collect())
+        .map_err(|_| {
+            "Could not read text from this PDF. It may be damaged or password protected.".to_owned()
+        })
+}
+
+fn extract_pdf_pages_with_poppler(bytes: &[u8]) -> Result<Option<Vec<String>>, String> {
+    let mut child = match Command::new("pdftotext")
+        .args(["-enc", "UTF-8", "-layout", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(
+                "Could not start PDF text extraction. Try uploading the PDF again.".to_owned(),
+            );
+        }
+    };
+
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        "Could not read text from this PDF. It may be damaged or password protected.".to_owned()
+    })?;
+    let input = bytes.to_vec();
+    let writer = std::thread::Builder::new()
+        .name("streamcraft-pdf-input".into())
+        .spawn(move || stdin.write_all(&input))
+        .map_err(|_| "Could not process this PDF. Try uploading it again.".to_owned())?;
+    let output = child.wait_with_output().map_err(|_| {
+        "Could not read text from this PDF. It may be damaged or password protected.".to_owned()
+    });
+    let input_result = writer
+        .join()
+        .map_err(|_| "Could not process this PDF. Try uploading it again.".to_owned())?;
+    let output = output?;
+
+    if !output.status.success() || input_result.is_err() {
+        return Err(
+            "Could not read text from this PDF. It may be damaged or password protected."
+                .to_owned(),
+        );
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(Some(text.split('\u{c}').map(str::to_owned).collect()))
 }
 
 fn validate_epub_archive(bytes: &[u8]) -> Result<(), String> {
