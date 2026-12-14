@@ -664,7 +664,10 @@ fn valid_local_key(key: &str) -> bool {
 }
 
 fn asset_key(reference: &str) -> Option<String> {
-    let key = reference.strip_prefix("/assets/").unwrap_or(reference);
+    let key = reference
+        .strip_prefix("/media/")
+        .or_else(|| reference.strip_prefix("/assets/"))
+        .unwrap_or(reference);
     valid_local_key(key).then(|| key.to_owned())
 }
 
@@ -767,7 +770,7 @@ async fn generate_image(
     let version = ThumbnailVersion {
         id: version_id,
         concept_id: request.concept_id,
-        image_url_or_storage_key: format!("/assets/{storage_key}"),
+        image_url_or_storage_key: format!("/media/{storage_key}"),
         prompt: generated.prompt,
         generation_settings: generated.generation_settings,
         created_at: now(),
@@ -821,7 +824,8 @@ async fn delete_thumbnail_version(
         })?;
     let storage_key = version
         .image_url_or_storage_key
-        .strip_prefix("/assets/")
+        .strip_prefix("/media/")
+        .or_else(|| version.image_url_or_storage_key.strip_prefix("/assets/"))
         .unwrap_or(&version.image_url_or_storage_key)
         .to_owned();
     let original_count = project.versions.len();
@@ -867,7 +871,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Router::new()
         .route("/api/health", get(health))
-        .route("/assets/{key}", get(get_asset))
+        .route("/media/{key}", get(get_asset))
         .route("/api/settings", get(settings))
         .route("/api/book-series", post(upload_book_series))
         .route("/api/projects", get(list_projects).post(create_project))
