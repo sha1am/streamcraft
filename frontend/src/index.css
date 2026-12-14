@@ -52,12 +52,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .icon-button:hover { color: var(--text); background: #252820; border-color: #30342a; }
 .icon-button.mini { width: 25px; height: 25px; }
 .icon-button.danger-icon:hover { color: #f2a092; background: #35231f; border-color: #56312a; }
-.sidebar-project-list { display: grid; gap: 3px; }
-.sidebar-project { min-height: 34px; width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; text-align: left; color: #92968a; font-size: 11px; border: 1px solid transparent; border-radius: 5px; background: transparent; cursor: pointer; }
+.sidebar-project-list { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 3px; }
+.sidebar-project { min-width: 0; min-height: 34px; width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; text-align: left; color: #92968a; font-size: 11px; border: 1px solid transparent; border-radius: 5px; background: transparent; cursor: pointer; }
 .sidebar-project:hover, .sidebar-project.selected { color: #e3e5d8; background: #1a1d18; }
 .sidebar-project.selected { border-color: #282c24; }
 .sidebar-project .project-mark { width: 23px; height: 23px; border-radius: 4px; }
-.sidebar-project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-empty { color: #666a60; padding: 4px 10px; font-size: 10px; }
 .sidebar-bottom { margin-top: auto; }
 .provider-mini { display: flex; align-items: center; gap: 9px; margin: 0 2px 12px; padding: 11px 9px; background: #151713; border: 1px solid #262921; border-radius: 6px; color: #797d72; }

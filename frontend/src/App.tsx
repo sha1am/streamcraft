@@ -454,7 +454,7 @@ function App() {
         <div className="sidebar-project-head"><span className="side-label">RECENT PROJECTS</span><button className="icon-button mini" onClick={() => setShowCreate(true)} aria-label="Create a project"><Plus size={15} /></button></div>
         <div className="sidebar-project-list">
           {projects.slice(0, 6).map((project) => (
-            <button key={project.id} className={`sidebar-project ${activeProject?.id === project.id ? 'selected' : ''}`} onClick={() => openProject(project)}>
+            <button key={project.id} title={project.name} className={`sidebar-project ${activeProject?.id === project.id ? 'selected' : ''}`} onClick={() => openProject(project)}>
               <ProjectMark type={project.contentType} /><span className="sidebar-project-name">{project.name || 'Untitled project'}</span>
             </button>
           ))}
