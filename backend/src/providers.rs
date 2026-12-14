@@ -1,7 +1,8 @@
 use crate::models::{ContentPackage, Project, ThumbnailConcept};
+use reqwest::blocking::Client;
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -27,7 +28,12 @@ pub trait AssetStorageProvider: Send + Sync {
         image_bytes: &[u8],
     ) -> Result<String, String>;
     fn delete_asset(&self, storage_key: &str) -> Result<(), String>;
-    fn directory(&self) -> &Path;
+    fn store_book(&self, storage_key: &str, bytes: &[u8]) -> Result<(), String>;
+    fn copy_book(&self, from: &str, to: &str) -> Result<(), String>;
+    fn delete_book(&self, storage_key: &str) -> Result<(), String>;
+    fn load_thumbnail(&self, storage_key: &str) -> Result<(Vec<u8>, &'static str), String>;
+    fn name(&self) -> &'static str;
+    fn location(&self) -> String;
 }
 
 pub trait TextGenerationProvider: Send + Sync {
@@ -52,6 +58,7 @@ pub struct UnconfiguredImageProvider;
 
 pub struct LocalAssetStorageProvider {
     directory: PathBuf,
+    book_directory: PathBuf,
 }
 
 impl LocalAssetStorageProvider {
@@ -60,8 +67,91 @@ impl LocalAssetStorageProvider {
             env::var("STREAMCRAFT_ASSET_DIRECTORY").unwrap_or_else(|_| "data/assets".into());
         Self {
             directory: PathBuf::from(directory),
+            book_directory: PathBuf::from(
+                env::var("STREAMCRAFT_BOOK_DIRECTORY").unwrap_or_else(|_| "data/books".into()),
+            ),
         }
     }
+}
+
+pub struct SupabaseAssetStorageProvider {
+    url: String,
+    key: String,
+    bucket: String,
+    client: Client,
+}
+
+impl SupabaseAssetStorageProvider {
+    pub fn from_environment() -> Result<Self, Box<dyn std::error::Error>> {
+        let url = env::var("SUPABASE_URL")?;
+        let key = env::var("SUPABASE_SERVICE_ROLE_KEY")?;
+        Ok(Self {
+            url: url.trim_end_matches('/').to_owned(),
+            key,
+            bucket: env::var("SUPABASE_STORAGE_BUCKET")
+                .unwrap_or_else(|_| "streamcraft-assets".into()),
+            client: Client::builder().build()?,
+        })
+    }
+
+    fn object_url(&self, category: &str, key: &str) -> Result<String, String> {
+        if !valid_storage_key(key) {
+            return Err("Invalid storage reference.".into());
+        }
+        Ok(format!(
+            "{}/storage/v1/object/{}/{}/{}",
+            self.url, self.bucket, category, key
+        ))
+    }
+
+    fn upload(&self, category: &str, key: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+        let url = self.object_url(category, key)?;
+        let response = self
+            .client
+            .post(url)
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key)
+            .header("Content-Type", mime)
+            .header("x-upsert", "true")
+            .body(bytes.to_vec())
+            .send()
+            .map_err(|_| "Could not connect to Supabase Storage.")?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Supabase Storage returned HTTP {}.",
+                response.status()
+            ));
+        }
+        Ok(())
+    }
+
+    fn delete(&self, category: &str, key: &str) -> Result<(), String> {
+        let url = self.object_url(category, key)?;
+        let response = self
+            .client
+            .delete(url)
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key)
+            .send()
+            .map_err(|_| "Could not connect to Supabase Storage.")?;
+        if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
+            return Err(format!(
+                "Supabase Storage returned HTTP {}.",
+                response.status()
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn valid_storage_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains("..")
+        && !key.contains('/')
+        && !key.contains('\\')
+        && key
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.'))
 }
 
 impl AssetStorageProvider for LocalAssetStorageProvider {
@@ -98,13 +188,7 @@ impl AssetStorageProvider for LocalAssetStorageProvider {
     }
 
     fn delete_asset(&self, storage_key: &str) -> Result<(), String> {
-        if storage_key.contains("..")
-            || storage_key.contains('/')
-            || storage_key.contains('\\')
-            || !storage_key.chars().all(|character| {
-                character.is_ascii_alphanumeric() || character == '-' || character == '.'
-            })
-        {
+        if !valid_storage_key(storage_key) {
             return Err("Invalid thumbnail storage reference.".into());
         }
         let path = self.directory.join(storage_key);
@@ -115,8 +199,164 @@ impl AssetStorageProvider for LocalAssetStorageProvider {
         Ok(())
     }
 
-    fn directory(&self) -> &Path {
-        &self.directory
+    fn store_book(&self, storage_key: &str, bytes: &[u8]) -> Result<(), String> {
+        if !valid_storage_key(storage_key) {
+            return Err("Invalid book storage reference.".into());
+        }
+        fs::create_dir_all(&self.book_directory)
+            .map_err(|_| "Could not create the local book storage directory.")?;
+        fs::write(self.book_directory.join(storage_key), bytes)
+            .map_err(|_| "Could not save the uploaded book to local storage.".into())
+    }
+
+    fn copy_book(&self, from: &str, to: &str) -> Result<(), String> {
+        if !valid_storage_key(from) || !valid_storage_key(to) {
+            return Err("Invalid book storage reference.".into());
+        }
+        fs::create_dir_all(&self.book_directory)
+            .map_err(|_| "Could not access local book storage.")?;
+        fs::copy(self.book_directory.join(from), self.book_directory.join(to))
+            .map(|_| ())
+            .map_err(|_| {
+                "The original book file is missing, so this series cannot be duplicated.".into()
+            })
+    }
+
+    fn delete_book(&self, storage_key: &str) -> Result<(), String> {
+        if !valid_storage_key(storage_key) {
+            return Err("Invalid book storage reference.".into());
+        }
+        let path = self.book_directory.join(storage_key);
+        if path.exists() {
+            fs::remove_file(path)
+                .map_err(|_| String::from("Could not remove this book from local storage."))?;
+        }
+        Ok(())
+    }
+
+    fn load_thumbnail(&self, storage_key: &str) -> Result<(Vec<u8>, &'static str), String> {
+        if !valid_storage_key(storage_key) {
+            return Err("Invalid thumbnail storage reference.".into());
+        }
+        let mime = if storage_key.ends_with(".png") {
+            "image/png"
+        } else if storage_key.ends_with(".jpg") {
+            "image/jpeg"
+        } else {
+            return Err("Unsupported thumbnail file type.".into());
+        };
+        let bytes =
+            fs::read(self.directory.join(storage_key)).map_err(|_| "Thumbnail not found.")?;
+        Ok((bytes, mime))
+    }
+
+    fn name(&self) -> &'static str {
+        "Local filesystem"
+    }
+    fn location(&self) -> String {
+        self.directory.display().to_string()
+    }
+}
+
+impl AssetStorageProvider for SupabaseAssetStorageProvider {
+    fn store_thumbnail(
+        &self,
+        version_id: &str,
+        mime_type: &str,
+        image_bytes: &[u8],
+    ) -> Result<String, String> {
+        if !version_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err("Invalid thumbnail version identifier.".into());
+        }
+        if image_bytes.is_empty() || image_bytes.len() > 15 * 1024 * 1024 {
+            return Err("Thumbnail images must be between 1 byte and 15 MB.".into());
+        }
+        let extension = match mime_type {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            _ => {
+                return Err(
+                    "The image provider returned an unsupported file type. Use PNG or JPEG.".into(),
+                );
+            }
+        };
+        let key = format!("{version_id}.{extension}");
+        self.upload("thumbnails", &key, mime_type, image_bytes)?;
+        Ok(key)
+    }
+    fn delete_asset(&self, key: &str) -> Result<(), String> {
+        self.delete("thumbnails", key)
+    }
+    fn store_book(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > 30 * 1024 * 1024 {
+            return Err("Book files must be between 1 byte and 30 MB.".into());
+        }
+        let mime = if key.ends_with(".pdf") {
+            "application/pdf"
+        } else if key.ends_with(".epub") {
+            "application/epub+zip"
+        } else {
+            return Err("Unsupported book file type.".into());
+        };
+        self.upload("books", key, mime, bytes)
+    }
+    fn copy_book(&self, from: &str, to: &str) -> Result<(), String> {
+        let source = self.object_url("books", from)?;
+        let response = self
+            .client
+            .get(source)
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key)
+            .send()
+            .map_err(|_| "Could not connect to Supabase Storage.")?;
+        if !response.status().is_success() {
+            return Err(
+                "The original book file is missing, so this series cannot be duplicated.".into(),
+            );
+        }
+        let bytes = response
+            .bytes()
+            .map_err(|_| "Could not read the original book file.")?;
+        self.store_book(to, &bytes)
+    }
+    fn delete_book(&self, key: &str) -> Result<(), String> {
+        self.delete("books", key)
+    }
+    fn load_thumbnail(&self, key: &str) -> Result<(Vec<u8>, &'static str), String> {
+        let url = self.object_url("thumbnails", key)?;
+        let response = self
+            .client
+            .get(url)
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key)
+            .send()
+            .map_err(|_| "Could not connect to Supabase Storage.")?;
+        if !response.status().is_success() {
+            return Err("Thumbnail not found.".into());
+        }
+        let mime = if key.ends_with(".png") {
+            "image/png"
+        } else if key.ends_with(".jpg") {
+            "image/jpeg"
+        } else {
+            return Err("Unsupported thumbnail file type.".into());
+        };
+        Ok((
+            response
+                .bytes()
+                .map_err(|_| "Could not read the thumbnail file.")?
+                .to_vec(),
+            mime,
+        ))
+    }
+    fn name(&self) -> &'static str {
+        "Supabase Storage"
+    }
+    fn location(&self) -> String {
+        format!("Private bucket: {}", self.bucket)
     }
 }
 

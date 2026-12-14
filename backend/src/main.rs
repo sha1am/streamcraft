@@ -1,6 +1,7 @@
 mod book_ingest;
 mod models;
 mod providers;
+mod repository;
 
 use axum::{
     Json, Router,
@@ -19,15 +20,15 @@ use models::{
 };
 use providers::{
     AssetStorageProvider, DevelopmentTextProvider, ImageGenerationProvider,
-    LocalAssetStorageProvider, TextGenerationProvider, UnconfiguredImageProvider,
+    LocalAssetStorageProvider, SupabaseAssetStorageProvider, TextGenerationProvider,
+    UnconfiguredImageProvider,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use repository::{ProjectRepository, from_environment as repository_from_environment};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
     net::SocketAddr,
-    path::Path as FsPath,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tower_http::{cors::CorsLayer, services::ServeDir};
@@ -35,11 +36,10 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct AppState {
-    db: Arc<Mutex<Connection>>,
+    projects: Arc<dyn ProjectRepository>,
     text_provider: Arc<dyn TextGenerationProvider>,
     image_provider: Arc<dyn ImageGenerationProvider>,
     asset_storage: Arc<dyn AssetStorageProvider>,
-    book_directory: std::path::PathBuf,
     auth_enabled: bool,
 }
 
@@ -57,6 +57,7 @@ struct ProviderSettings {
     image_provider_configured: bool,
     image_provider_message: String,
     missing_environment_variables: Vec<&'static str>,
+    project_database_backend: &'static str,
     project_database_path: String,
     asset_storage_backend: &'static str,
     asset_storage_directory: String,
@@ -83,57 +84,28 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-fn database() -> Result<Connection, Box<dyn std::error::Error>> {
-    let path =
-        env::var("STREAMCRAFT_DATABASE_PATH").unwrap_or_else(|_| "data/streamcraft.sqlite3".into());
-    if let Some(parent) = FsPath::new(&path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let connection = Connection::open(path)?;
-    connection.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA foreign_keys = ON;
-         CREATE TABLE IF NOT EXISTS projects (
-             id TEXT PRIMARY KEY,
-             data TEXT NOT NULL,
-             updated_at INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS projects_updated_at_idx ON projects(updated_at DESC);",
-    )?;
-    Ok(connection)
+fn repo_error(error: String) -> ApiError {
+    ApiError { error }
 }
 
-fn save_project(connection: &Connection, project: &Project) -> Result<(), ApiError> {
-    let data = serde_json::to_string(project).map_err(|_| ApiError {
-        error: "Could not serialize project data.".into(),
-    })?;
-    connection
-        .execute(
-            "INSERT INTO projects (id, data, updated_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            params![project.id, data, project.updated_at],
-        )
-        .map_err(|_| ApiError {
-            error: "Could not save this project to the local database.".into(),
-        })?;
-    Ok(())
-}
-
-fn find_project(connection: &Connection, id: &str) -> Result<Project, ApiError> {
-    let data = connection
-        .query_row("SELECT data FROM projects WHERE id = ?1", [id], |row| {
-            row.get::<_, String>(0)
+fn supabase_is_configured() -> bool {
+    ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]
+        .iter()
+        .all(|name| {
+            env::var(name)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty())
         })
-        .optional()
-        .map_err(|_| ApiError {
-            error: "Could not read the local project database.".into(),
-        })?
+}
+
+fn require_project(state: &AppState, id: &str) -> Result<Project, ApiError> {
+    state
+        .projects
+        .get(id)
+        .map_err(repo_error)?
         .ok_or_else(|| ApiError {
             error: "Project not found. Refresh the dashboard and try again.".into(),
-        })?;
-    serde_json::from_str(&data).map_err(|_| ApiError {
-        error: "This project could not be read. Its saved data may be damaged.".into(),
-    })
+        })
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -148,11 +120,11 @@ async fn settings(State(state): State<AppState>) -> Json<ProviderSettings> {
         image_provider_configured: status.configured,
         image_provider_message: status.message,
         missing_environment_variables: status.missing_environment_variables,
-        project_database_path: env::var("STREAMCRAFT_DATABASE_PATH")
-            .unwrap_or_else(|_| "data/streamcraft.sqlite3".into()),
-        asset_storage_backend: "Local filesystem",
-        asset_storage_directory: state.asset_storage.directory().display().to_string(),
-        book_storage_directory: state.book_directory.display().to_string(),
+        project_database_backend: state.projects.name(),
+        project_database_path: state.projects.location(),
+        asset_storage_backend: state.asset_storage.name(),
+        asset_storage_directory: state.asset_storage.location(),
+        book_storage_directory: state.asset_storage.location(),
         access_control_enabled: state.auth_enabled,
     })
 }
@@ -220,29 +192,7 @@ async fn require_basic_auth(
 }
 
 async fn list_projects(State(state): State<AppState>) -> Result<Json<Vec<Project>>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut statement = db
-        .prepare("SELECT data FROM projects ORDER BY updated_at DESC")
-        .map_err(|_| ApiError {
-            error: "Could not read the local project database.".into(),
-        })?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|_| ApiError {
-            error: "Could not list projects.".into(),
-        })?;
-    let mut projects = Vec::new();
-    for row in rows {
-        let data = row.map_err(|_| ApiError {
-            error: "Could not read a saved project.".into(),
-        })?;
-        projects.push(serde_json::from_str(&data).map_err(|_| ApiError {
-            error: "A saved project contains unreadable data.".into(),
-        })?);
-    }
-    Ok(Json(projects))
+    Ok(Json(state.projects.list().map_err(repo_error)?))
 }
 
 async fn create_project(
@@ -281,10 +231,7 @@ async fn create_project(
         created_at: timestamp,
         updated_at: timestamp,
     };
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -355,13 +302,10 @@ async fn upload_book_series(
     parsed.title = limit_chars(&parsed.title, 120);
     parsed.author = limit_chars(&parsed.author, 120);
     let source_asset_key = format!("{}.{}", Uuid::new_v4(), extension);
-    std::fs::create_dir_all(&state.book_directory).map_err(|_| ApiError {
-        error: "Could not create the local book storage directory.".into(),
-    })?;
-    let source_path = state.book_directory.join(&source_asset_key);
-    std::fs::write(&source_path, bytes).map_err(|_| ApiError {
-        error: "Could not save the uploaded book to local storage.".into(),
-    })?;
+    state
+        .asset_storage
+        .store_book(&source_asset_key, &bytes)
+        .map_err(repo_error)?;
     let mut episodes = vec![BookEpisodePlan {
         id: Uuid::new_v4().to_string(),
         number: 0,
@@ -418,7 +362,7 @@ async fn upload_book_series(
             author: parsed.author,
             source_filename: display_filename,
             source_format: parsed.source_format.into(),
-            source_asset_key,
+            source_asset_key: source_asset_key.clone(),
             episodes,
         }),
         series_parent_id: None,
@@ -428,11 +372,8 @@ async fn upload_book_series(
         created_at: timestamp,
         updated_at: timestamp,
     };
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    if let Err(error) = save_project(&db, &project) {
-        let _ = std::fs::remove_file(source_path);
+    if let Err(error) = state.projects.save(&project).map_err(repo_error) {
+        let _ = state.asset_storage.delete_book(&source_asset_key);
         return Err(error);
     }
     Ok(Json(project))
@@ -518,13 +459,7 @@ async fn create_series_episodes(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let transaction = db.transaction().map_err(|_| ApiError {
-        error: "Could not begin the episode creation.".into(),
-    })?;
-    let mut series_project = find_project(&transaction, &id)?;
+    let mut series_project = require_project(&state, &id)?;
     if series_project.content_type != "Book Series" || series_project.book_series.is_none() {
         return Err(ApiError {
             error: "This project is not a book series.".into(),
@@ -562,7 +497,6 @@ async fn create_series_episodes(
             });
         }
         let project = series_episode_project(&series_project, &episode, &state);
-        save_project(&transaction, &project)?;
         if let Some(series) = series_project.book_series.as_mut() {
             if let Some(stored_episode) = series
                 .episodes
@@ -575,10 +509,12 @@ async fn create_series_episodes(
         created.push(project);
     }
     series_project.updated_at = now();
-    save_project(&transaction, &series_project)?;
-    transaction.commit().map_err(|_| ApiError {
-        error: "Could not save all episode projects.".into(),
-    })?;
+    let mut projects_to_save = created.clone();
+    projects_to_save.push(series_project.clone());
+    state
+        .projects
+        .save_batch(&projects_to_save)
+        .map_err(repo_error)?;
     Ok(Json(
         serde_json::json!({ "series": series_project, "projects": created }),
     ))
@@ -588,10 +524,7 @@ async fn get_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    Ok(Json(find_project(&db, &id)?))
+    Ok(Json(require_project(&state, &id)?))
 }
 
 async fn update_project(
@@ -612,11 +545,8 @@ async fn update_project(
     project.name = project.name.trim().into();
     project.brief.topic = project.brief.topic.trim().into();
     project.updated_at = now();
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    find_project(&db, &id)?;
-    save_project(&db, &project)?;
+    require_project(&state, &id)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -624,10 +554,7 @@ async fn duplicate_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     let timestamp = now();
     project.id = Uuid::new_v4().to_string();
     project.name = format!("{} copy", project.name);
@@ -641,7 +568,7 @@ async fn duplicate_project(
     project.selected_thumbnail_version_id = None;
     project.series_parent_id = None;
     project.series_episode_id = None;
-    let mut copied_book_path = None;
+    let mut copied_book_key = None;
     if let Some(series) = project.book_series.as_mut() {
         let original_key = series.source_asset_key.clone();
         if !valid_local_key(&original_key) {
@@ -655,26 +582,20 @@ async fn duplicate_project(
             "epub"
         };
         let new_key = format!("{}.{}", Uuid::new_v4(), extension);
-        std::fs::create_dir_all(&state.book_directory).map_err(|_| ApiError {
-            error: "Could not access local book storage.".into(),
-        })?;
-        let destination = state.book_directory.join(&new_key);
-        std::fs::copy(state.book_directory.join(original_key), &destination).map_err(|_| {
-            ApiError {
-                error: "The original book file is missing, so this series cannot be duplicated."
-                    .into(),
-            }
-        })?;
-        copied_book_path = Some(destination);
+        state
+            .asset_storage
+            .copy_book(&original_key, &new_key)
+            .map_err(repo_error)?;
+        copied_book_key = Some(new_key.clone());
         series.source_asset_key = new_key;
         for episode in &mut series.episodes {
             episode.id = Uuid::new_v4().to_string();
             episode.project_id = None;
         }
     }
-    if let Err(error) = save_project(&db, &project) {
-        if let Some(path) = copied_book_path {
-            let _ = std::fs::remove_file(path);
+    if let Err(error) = state.projects.save(&project).map_err(repo_error) {
+        if let Some(key) = copied_book_key {
+            let _ = state.asset_storage.delete_book(&key);
         }
         return Err(error);
     }
@@ -685,13 +606,8 @@ async fn delete_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let mut db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let transaction = db.transaction().map_err(|_| ApiError {
-        error: "Could not begin project deletion.".into(),
-    })?;
-    let project = find_project(&transaction, &id)?;
+    let project = require_project(&state, &id)?;
+    let all_projects = state.projects.list().map_err(repo_error)?;
     let mut book_keys = Vec::new();
     let mut thumbnail_keys = project
         .versions
@@ -700,41 +616,20 @@ async fn delete_project(
         .collect::<Vec<_>>();
     if let Some(series) = project.book_series.as_ref() {
         book_keys.push(series.source_asset_key.clone());
-        let serialized_projects = {
-            let mut statement = transaction
-                .prepare("SELECT data FROM projects")
-                .map_err(|_| ApiError {
-                    error: "Could not inspect related episode projects.".into(),
-                })?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|_| ApiError {
-                    error: "Could not inspect related episode projects.".into(),
-                })?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|_| ApiError {
-                error: "Could not inspect related episode projects.".into(),
-            })?
-        };
-        for data in serialized_projects {
-            let child: Project = serde_json::from_str(&data).map_err(|_| ApiError {
-                error: "A saved project contains unreadable data.".into(),
-            })?;
-            if child.series_parent_id.as_deref() == Some(id.as_str()) {
-                thumbnail_keys.extend(
-                    child
-                        .versions
-                        .iter()
-                        .map(|version| asset_key(&version.image_url_or_storage_key)),
-                );
-                transaction
-                    .execute("DELETE FROM projects WHERE id = ?1", [&child.id])
-                    .map_err(|_| ApiError {
-                        error: "Could not delete a related episode project.".into(),
-                    })?;
-            }
+        for child in all_projects
+            .iter()
+            .filter(|child| child.series_parent_id.as_deref() == Some(id.as_str()))
+        {
+            thumbnail_keys.extend(
+                child
+                    .versions
+                    .iter()
+                    .map(|version| asset_key(&version.image_url_or_storage_key)),
+            );
+            state.projects.delete(&child.id).map_err(repo_error)?;
         }
     } else if let Some(parent_id) = project.series_parent_id.as_deref() {
-        if let Ok(mut parent) = find_project(&transaction, parent_id) {
+        if let Some(mut parent) = state.projects.get(parent_id).map_err(repo_error)? {
             if let Some(series) = parent.book_series.as_mut() {
                 for episode in &mut series.episodes {
                     if episode.project_id.as_deref() == Some(id.as_str()) {
@@ -742,21 +637,14 @@ async fn delete_project(
                     }
                 }
                 parent.updated_at = now();
-                save_project(&transaction, &parent)?;
+                state.projects.save(&parent).map_err(repo_error)?;
             }
         }
     }
-    transaction
-        .execute("DELETE FROM projects WHERE id = ?1", [&id])
-        .map_err(|_| ApiError {
-            error: "Could not delete this project.".into(),
-        })?;
-    transaction.commit().map_err(|_| ApiError {
-        error: "Could not complete project deletion.".into(),
-    })?;
+    state.projects.delete(&id).map_err(repo_error)?;
     for key in book_keys {
         if valid_local_key(&key) {
-            let _ = std::fs::remove_file(state.book_directory.join(key));
+            let _ = state.asset_storage.delete_book(&key);
         }
     }
     for key in thumbnail_keys.into_iter().flatten() {
@@ -780,17 +668,32 @@ fn asset_key(reference: &str) -> Option<String> {
     valid_local_key(key).then(|| key.to_owned())
 }
 
+async fn get_asset(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Response, ApiError> {
+    let (bytes, mime) = state
+        .asset_storage
+        .load_thumbnail(&key)
+        .map_err(repo_error)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .body(Body::from(bytes))
+        .map_err(|_| ApiError {
+            error: "Could not serve this thumbnail.".into(),
+        })
+}
+
 async fn generate_package(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     project.content = state.text_provider.generate_package(&project);
     project.updated_at = now();
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -798,10 +701,7 @@ async fn regenerate_package_section(
     State(state): State<AppState>,
     Path((id, section)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     let suggestion = state.text_provider.generate_package(&project);
     match section.as_str() {
         "title" => {
@@ -819,7 +719,7 @@ async fn regenerate_package_section(
         }
     }
     project.updated_at = now();
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -827,14 +727,11 @@ async fn generate_concepts(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     let new_concepts = state.text_provider.generate_concepts(&project);
     project.concepts.extend(new_concepts);
     project.updated_at = now();
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -850,10 +747,7 @@ async fn generate_image(
     Path(id): Path<String>,
     Json(request): Json<GenerateImageRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     let concept = project
         .concepts
         .iter()
@@ -881,7 +775,7 @@ async fn generate_image(
     };
     project.versions.push(version.clone());
     project.updated_at = now();
-    if let Err(error) = save_project(&db, &project) {
+    if let Err(error) = state.projects.save(&project).map_err(repo_error) {
         let _ = state.asset_storage.delete_asset(&storage_key);
         return Err(error);
     }
@@ -894,10 +788,7 @@ async fn select_thumbnail_version(
     State(state): State<AppState>,
     Path((id, version_id)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     if !project
         .versions
         .iter()
@@ -912,7 +803,7 @@ async fn select_thumbnail_version(
         version.is_selected = version.id == version_id;
     }
     project.updated_at = now();
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
 
@@ -920,10 +811,7 @@ async fn delete_thumbnail_version(
     State(state): State<AppState>,
     Path((id, version_id)): Path<(String, String)>,
 ) -> Result<Json<Project>, ApiError> {
-    let db = state.db.lock().map_err(|_| ApiError {
-        error: "The local project database is unavailable.".into(),
-    })?;
-    let mut project = find_project(&db, &id)?;
+    let mut project = require_project(&state, &id)?;
     let version = project
         .versions
         .iter()
@@ -947,7 +835,7 @@ async fn delete_thumbnail_version(
         project.selected_thumbnail_version_id = None;
     }
     project.updated_at = now();
-    save_project(&db, &project)?;
+    state.projects.save(&project).map_err(repo_error)?;
     let _ = state.asset_storage.delete_asset(&storage_key);
     Ok(Json(project))
 }
@@ -955,16 +843,18 @@ async fn delete_thumbnail_version(
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth_credentials = basic_credentials_from_environment()?;
-    let asset_storage = Arc::new(LocalAssetStorageProvider::from_environment());
-    let asset_directory = asset_storage.directory().to_path_buf();
-    let book_directory =
-        env::var("STREAMCRAFT_BOOK_DIRECTORY").unwrap_or_else(|_| "data/books".into());
+    let projects = repository_from_environment()?;
+    let use_supabase = supabase_is_configured();
+    let asset_storage: Arc<dyn AssetStorageProvider> = if use_supabase {
+        Arc::new(SupabaseAssetStorageProvider::from_environment()?)
+    } else {
+        Arc::new(LocalAssetStorageProvider::from_environment())
+    };
     let state = AppState {
-        db: Arc::new(Mutex::new(database()?)),
+        projects,
         text_provider: Arc::new(DevelopmentTextProvider),
         image_provider: Arc::new(UnconfiguredImageProvider),
         asset_storage,
-        book_directory: std::path::PathBuf::from(book_directory),
         auth_enabled: auth_credentials.is_some(),
     };
     let cors = CorsLayer::new()
@@ -977,6 +867,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/assets/{key}", get(get_asset))
         .route("/api/settings", get(settings))
         .route("/api/book-series", post(upload_book_series))
         .route("/api/projects", get(list_projects).post(create_project))
@@ -1010,7 +901,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/projects/{id}/versions/{version_id}",
             axum::routing::delete(delete_thumbnail_version),
         )
-        .nest_service("/assets", ServeDir::new(asset_directory))
         .fallback_service(ServeDir::new("../frontend/dist"))
         .layer(DefaultBodyLimit::max(MAX_BOOK_UPLOAD_BYTES + 1024 * 1024))
         .layer(cors)

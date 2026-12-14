@@ -86,6 +86,7 @@ export interface ProviderSettings {
   imageProviderConfigured: boolean
   imageProviderMessage: string
   missingEnvironmentVariables: string[]
+  projectDatabaseBackend: string
   projectDatabasePath: string
   assetStorageBackend: string
   assetStorageDirectory: string

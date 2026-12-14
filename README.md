@@ -6,7 +6,8 @@ Streamcraft is a focused creator workspace for developing a video or livestream 
 
 - **Frontend:** React 19, TypeScript, and Vite. Vite keeps the creator workspace quick to iterate on and serves the API through a local development proxy.
 - **Backend:** Rust with Axum. Project validation, provider boundaries, and persistence stay on the server.
-- **Database:** SQLite through `rusqlite`; project records persist across refreshes and restarts. Generated images are not stored in database rows.
+- **Database:** SQLite through `rusqlite` for local development, or Supabase Postgres for hosted deployments. Generated images stay in object storage, outside project rows.
+- **File storage:** local folders for development, or a private Supabase Storage bucket for hosted book uploads and thumbnail files.
 - **Providers:** Rust traits separate text suggestions and image generation from the workflow. The current text provider is a clearly labeled local development provider. No image provider adapter or credentials are connected yet.
 
 ## Run locally
@@ -36,6 +37,9 @@ See [.env.example](.env.example) for server configuration names. The API reads i
 - `STREAMCRAFT_DATABASE_PATH` — SQLite file path relative to the server's working directory; defaults to `data/streamcraft.sqlite3`.
 - `STREAMCRAFT_ASSET_DIRECTORY` — local thumbnail file directory; defaults to `data/assets`. SQLite keeps only a reference to each image.
 - `STREAMCRAFT_BOOK_DIRECTORY` — local directory for uploaded PDF/EPUB sources; defaults to `data/books`.
+- `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` — server-only credentials that switch project and file persistence to Supabase. Never expose the service role key in frontend code or commit it.
+- `SUPABASE_STORAGE_BUCKET` — private object bucket name; defaults to `streamcraft-assets`.
+- `STREAMCRAFT_REQUIRE_SUPABASE` — set to `true` for a hosted app that must refuse startup without Supabase credentials. This prevents accidental writes to an ephemeral local database.
 - `STREAMCRAFT_REQUIRE_AUTH`, `STREAMCRAFT_AUTH_USERNAME`, and `STREAMCRAFT_AUTH_PASSWORD` — optional HTTP Basic Auth for a private single-user deployment. When auth is required, the server refuses to start until a username and a password of at least 16 characters are configured.
 - `STREAMCRAFT_IMAGE_PROVIDER_URL` and `STREAMCRAFT_IMAGE_PROVIDER_KEY` — reserved for the image provider adapter. Adding values alone does not enable image generation; a provider adapter still needs to be implemented and connected. Keep credentials in the Rust server environment, never in browser code.
 
@@ -43,9 +47,15 @@ No external credentials are required for the current local workflow. The app doe
 
 ## Deploy to Render
 
-The repository includes a Dockerfile and a Render Blueprint in [render.yaml](render.yaml). Connect the GitHub repository to Render and create a Blueprint from that file. During setup, provide a username and a unique password of at least 16 characters; HTTP Basic Auth keeps the app behind that prompt.
+The repository includes a Dockerfile and a free Render Blueprint in [render.yaml](render.yaml). Hosted persistence uses a free Supabase project because Render Free has no persistent disk and its local filesystem is reset when the service restarts or redeploys.
 
-The Blueprint attaches a 1 GB persistent disk for SQLite, uploaded books, and generated image files. Render's free web services do not support persistent disks, so this configuration uses the paid `0.5c-512mb` service plan. Current listed pricing is $7/month for that compute plan plus $0.25/month for a 1 GB disk, before bandwidth or plan changes. Check the [Render pricing page](https://render.com/pricing) before creating the service. After the Blueprint is connected, Render waits for GitHub Actions checks to pass before deploying pushes to `main`.
+1. Create a free Supabase project.
+2. Open its SQL Editor and run [supabase/schema.sql](supabase/schema.sql). This creates the project table and a private `streamcraft-assets` bucket.
+3. Connect this GitHub repository to Render and create a Blueprint from `render.yaml`.
+4. When Render prompts for environment values, enter the Supabase project URL and **service_role** key directly in the Render dashboard. Also choose a username and a unique password of at least 16 characters. Keep these values out of chat, source files, and commits.
+5. Once the Blueprint is active, Render deploys pushes to `main` after GitHub Actions checks pass.
+
+The app uses one shared password and does not provide individual accounts. Render Free services sleep after inactivity and can take time to wake. Supabase Free currently includes limited database, object storage, and transfer quotas; inactive projects can pause and need to be restored. Review the current [Render Free plan](https://render.com/docs/free), [Supabase pricing and quotas](https://supabase.com/pricing), and [Supabase pause behavior](https://supabase.com/docs/guides/platform/free-project-pausing) before relying on the service. There is no paid Render disk in this configuration; all persistent project data and uploaded files are in Supabase.
 
 The deployed app uses one shared password; it does not provide individual accounts or isolate data between viewers. Keep the URL and credentials private. The health check endpoint is public and returns only service status.
 
@@ -56,8 +66,8 @@ The deployed app uses one shared password; it does not provide individual accoun
 - Generate editable, local development suggestions for titles, descriptions, comments, agendas, and tags. Regenerate supported sections individually and copy fields.
 - Create three different local thumbnail directions at a time, review their visual rationale, edit a refinement instruction, and preserve the directions with the project.
 - Download a JSON project bundle with its brief, copy, concepts, and prompts.
-- View provider and storage setup status in Settings. Thumbnail files use a separate local filesystem storage interface.
+- View provider and storage setup status in Settings. Hosted thumbnail and book files use a private Supabase Storage bucket through the Rust server.
 - Upload a PDF or EPUB to create a book series. Streamcraft extracts the title and author where available, detects chapter headings, and adds an introduction/preface episode to an editable plan. You can add missed chapters, select episodes, and create an individual livestream project for each selected episode.
 - Each book episode opens in the normal project workflow with editable, rule-based title and description starters, a chapter agenda, and three local thumbnail direction starters. These are development suggestions, not AI-generated copy or images.
 
-No image generation or real AI text provider is connected yet, so PNG/JPEG export becomes available after an image provider returns a real thumbnail. Book uploads are limited to 30 MB and EPUB processing rejects archives above 100 MB expanded size. Scanned PDFs need OCR before chapter detection can work. Uploaded book sources are stored locally; remote object storage and book-reference processing for standalone projects are not connected.
+No image generation or real AI text provider is connected yet, so PNG/JPEG export becomes available after an image provider returns a real thumbnail. Book uploads are limited to 30 MB and EPUB processing rejects archives above 100 MB expanded size. Scanned PDFs need OCR before chapter detection can work. Uploaded book sources are stored in the configured file storage provider; book-reference processing for standalone projects is not connected.
