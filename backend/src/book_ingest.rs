@@ -61,6 +61,11 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
         return Err("This book has too little extractable text. Scanned PDFs need OCR before Streamcraft can detect chapters.".into());
     }
 
+    let toc = if source_format == "PDF" && toc.is_empty() {
+        detect_pdf_toc(&pages)
+    } else {
+        toc
+    };
     let chapters = detect_chapters(&pages, &toc);
     if chapters.is_empty() {
         return Err("The book text was read, but no chapter headings were detected. Try a text-based PDF/EPUB with a table of contents.".into());
@@ -193,6 +198,9 @@ fn detect_chapters(pages: &[String], toc: &[String]) -> Vec<DetectedChapter> {
             .expect("static chapter number regex");
     let numbered_heading = Regex::new(r"^\s*([0-9]{1,2})[.)]\s+(.{3,120}?)\s*$")
         .expect("static numbered heading regex");
+    let body_numbered_heading =
+        Regex::new(r"^\s*([0-9]{1,2})[.)]\s+([A-Z][A-Z0-9 &'’(),:/—-]{2,120})\s*$")
+            .expect("static uppercase chapter heading regex");
     let mut candidates: Vec<(u32, String, Option<usize>)> = Vec::new();
 
     for label in toc {
@@ -201,13 +209,18 @@ fn detect_chapters(pages: &[String], toc: &[String]) -> Vec<DetectedChapter> {
         }
     }
     for (page_index, page) in pages.iter().enumerate() {
-        let lines = page.lines().map(str::trim).collect::<Vec<_>>();
+        let lines = page
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
         for (line_index, line) in lines
             .iter()
             .enumerate()
             .filter(|(_, line)| !line.is_empty())
         {
-            if let Some((number, title)) = parse_heading(line, &chapter_heading, &numbered_heading)
+            if let Some((number, title)) =
+                parse_heading(line, &chapter_heading, &body_numbered_heading)
             {
                 candidates.push((number, title, Some(page_index)));
             } else if let Some(captures) = chapter_number_only.captures(line) {
@@ -260,6 +273,98 @@ fn detect_chapters(pages: &[String], toc: &[String]) -> Vec<DetectedChapter> {
             }
         })
         .collect()
+}
+
+fn detect_pdf_toc(pages: &[String]) -> Vec<String> {
+    let contents_page = pages.iter().take(40).position(|page| {
+        page.lines().any(|line| {
+            matches!(
+                line.trim().to_ascii_lowercase().as_str(),
+                "contents" | "table of contents"
+            )
+        })
+    });
+    let Some(contents_page) = contents_page else {
+        return Vec::new();
+    };
+
+    let chapter_number = Regex::new(r"(?i)^\s*(?:chapter\s+)?([0-9]{1,2})[.)]?\s*$")
+        .expect("static table of contents chapter number regex");
+    let page_number = Regex::new(r"(?i)^(?:[0-9]{1,3}|[ivxlcdm]{1,8})$")
+        .expect("static table of contents page number regex");
+    let inline_entry =
+        Regex::new(r"(?i)^\s*([0-9]{1,2})[.)]?\s+(.{3,120}?)\s{2,}([0-9]{1,3}|[ivxlcdm]{1,8})\s*$")
+            .expect("static inline table of contents regex");
+
+    let mut entries = Vec::new();
+    let mut saw_entries = false;
+    let mut empty_pages = 0;
+    for page in pages.iter().skip(contents_page).take(32) {
+        let lines = page.lines().map(str::trim).collect::<Vec<_>>();
+        let mut page_entries = Vec::new();
+
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(captures) = inline_entry.captures(line) {
+                let number = captures
+                    .get(1)
+                    .and_then(|value| value.as_str().parse().ok());
+                let title = captures.get(2).map(|value| value.as_str().trim());
+                if let (Some(number), Some(title)) = (number, title) {
+                    if number > 0 && usable_toc_title(title) {
+                        page_entries.push((number, title.to_owned()));
+                    }
+                }
+            }
+
+            let Some(number) = chapter_number
+                .captures(line)
+                .and_then(|captures| captures.get(1))
+                .and_then(|value| value.as_str().parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(title) = lines.get(index + 1).copied() else {
+                continue;
+            };
+            let Some(next_line) = lines.get(index + 2).copied() else {
+                continue;
+            };
+            if number > 0 && page_number.is_match(next_line) && usable_toc_title(title) {
+                page_entries.push((number, title.to_owned()));
+            }
+        }
+
+        if page_entries.is_empty() {
+            if saw_entries {
+                empty_pages += 1;
+                if empty_pages >= 2 {
+                    break;
+                }
+            }
+            continue;
+        }
+        saw_entries = true;
+        empty_pages = 0;
+        entries.extend(page_entries);
+    }
+
+    let mut by_number = std::collections::BTreeMap::new();
+    for (number, title) in entries {
+        by_number.entry(number).or_insert(title);
+    }
+    by_number
+        .into_iter()
+        .map(|(number, title)| format!("{number}. {title}"))
+        .collect()
+}
+
+fn usable_toc_title(title: &str) -> bool {
+    let title = title.trim();
+    (3..=120).contains(&title.chars().count())
+        && !title.chars().all(|character| {
+            character.is_ascii_digit() || character.is_whitespace() || character == '.'
+        })
+        && !is_front_matter(title)
 }
 
 fn find_case_insensitive(text: &str, needle: &str) -> Option<usize> {
@@ -389,6 +494,7 @@ fn title_from_front_matter(pages: &[String]) -> Option<String> {
                 "copyright",
                 "isbn",
                 "edition",
+                "covers both",
                 "publisher",
                 "www.",
                 "http",
