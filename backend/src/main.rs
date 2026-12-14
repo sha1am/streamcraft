@@ -1,3 +1,4 @@
+mod artwork;
 mod book_ingest;
 mod livestream;
 use livestream::Reading;
@@ -43,6 +44,7 @@ struct AppState {
     image_provider: Arc<dyn ImageGenerationProvider>,
     asset_storage: Arc<dyn AssetStorageProvider>,
     auth_enabled: bool,
+    account: String,
 }
 
 #[derive(Clone)]
@@ -679,6 +681,9 @@ async fn delete_project(
             }
         }
     }
+    if let Ok(key) = Uuid::parse_str(&id) {
+        artwork::remove(&state, key).map_err(repo_error)?;
+    }
     state.projects.delete(&id).map_err(repo_error)?;
     for key in book_keys {
         if valid_local_key(&key) {
@@ -939,8 +944,19 @@ async fn delete_thumbnail_version(
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth_credentials = basic_credentials_from_environment()?;
-    let projects = repository_from_environment()?;
+    let host = if auth_credentials.is_some() {
+        [0, 0, 0, 0]
+    } else {
+        [127, 0, 0, 1]
+    };
     let use_supabase = supabase_is_configured();
+    if use_supabase && auth_credentials.is_none() {
+        return Err(std::io::Error::other(
+            "Set Streamcraft login credentials before using Supabase.",
+        )
+        .into());
+    }
+    let projects = repository_from_environment()?;
     let asset_storage: Arc<dyn AssetStorageProvider> = if use_supabase {
         Arc::new(SupabaseAssetStorageProvider::from_environment()?)
     } else {
@@ -952,6 +968,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         image_provider: Arc::new(UnconfiguredImageProvider),
         asset_storage,
         auth_enabled: auth_credentials.is_some(),
+        account: artwork::account(auth_credentials.as_ref().map(|a| a.username.as_str())),
     };
     let cors = CorsLayer::new()
         .allow_origin([
@@ -965,6 +982,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/health", get(health))
         .route("/media/{key}", get(get_asset))
         .route("/api/settings", get(settings))
+        .route(
+            "/api/artwork/{key}",
+            get(artwork::get)
+                .put(artwork::save)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/artwork/{key}/files",
+            post(artwork::upload).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route("/api/artwork/{key}/files/{id}", get(artwork::image))
         .route("/api/book-series", post(upload_book_series))
         .route("/api/projects/{id}/series/cover", get(get_book_cover))
         .route("/api/projects/{id}/series/preview", post(preview_series))
@@ -1013,7 +1041,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(8787);
-    let address = SocketAddr::from(([0, 0, 0, 0], port));
+
+    let address = SocketAddr::from((host, port));
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!("Streamcraft API listening on http://{address}");
     axum::serve(listener, app).await?;

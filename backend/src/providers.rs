@@ -22,6 +22,9 @@ pub struct GeneratedThumbnail {
 }
 
 pub trait AssetStorageProvider: Send + Sync {
+    fn store_art(&self, scope: &str, id: Uuid, mime: &str, bytes: &[u8]) -> Result<(), String>;
+    fn load_art(&self, scope: &str, id: Uuid) -> Result<Vec<u8>, String>;
+    fn delete_art(&self, scope: &str, id: Uuid) -> Result<(), String>;
     fn store_thumbnail(
         &self,
         version_id: &str,
@@ -163,6 +166,20 @@ fn valid_storage_key(key: &str) -> bool {
 }
 
 impl AssetStorageProvider for LocalAssetStorageProvider {
+    fn store_art(&self, scope: &str, id: Uuid, _mime: &str, bytes: &[u8]) -> Result<(), String> {
+        let dir = self.directory.join(scope);
+        fs::create_dir_all(&dir)
+            .and_then(|_| fs::write(dir.join(id.to_string()), bytes))
+            .map_err(|_| "Could not save photo.".into())
+    }
+    fn load_art(&self, scope: &str, id: Uuid) -> Result<Vec<u8>, String> {
+        fs::read(self.directory.join(scope).join(id.to_string()))
+            .map_err(|_| "Photo unavailable.".into())
+    }
+    fn delete_art(&self, scope: &str, id: Uuid) -> Result<(), String> {
+        fs::remove_file(self.directory.join(scope).join(id.to_string()))
+            .map_err(|_| "Could not remove photo.".into())
+    }
     fn store_thumbnail(
         &self,
         version_id: &str,
@@ -275,6 +292,24 @@ impl AssetStorageProvider for LocalAssetStorageProvider {
 }
 
 impl AssetStorageProvider for SupabaseAssetStorageProvider {
+    fn store_art(&self, scope: &str, id: Uuid, mime: &str, bytes: &[u8]) -> Result<(), String> {
+        self.upload(scope, &id.to_string(), mime, bytes)
+    }
+    fn load_art(&self, scope: &str, id: Uuid) -> Result<Vec<u8>, String> {
+        let url = self.object_url(scope, &id.to_string())?;
+        self.client
+            .get(url)
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.bytes())
+            .map(|b| b.to_vec())
+            .map_err(|_| "Could not load this photo from private storage.".into())
+    }
+    fn delete_art(&self, scope: &str, id: Uuid) -> Result<(), String> {
+        self.delete(scope, &id.to_string())
+    }
     fn store_thumbnail(
         &self,
         version_id: &str,

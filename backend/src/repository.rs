@@ -1,4 +1,4 @@
-use crate::models::Project;
+use crate::{artwork::Library, models::Project};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -12,6 +12,9 @@ pub trait ProjectRepository: Send + Sync {
     fn name(&self) -> &'static str;
     fn location(&self) -> String;
     fn list(&self) -> Result<Vec<Project>, String>;
+    fn artwork(&self, key: &str) -> Result<Option<Library>, String>;
+    fn save_artwork(&self, key: &str, data: &Library) -> Result<bool, String>;
+    fn delete_artwork(&self, key: &str) -> Result<(), String>;
     fn get(&self, id: &str) -> Result<Option<Project>, String>;
     fn save(&self, project: &Project) -> Result<(), String>;
     fn save_batch(&self, projects: &[Project]) -> Result<(), String>;
@@ -53,6 +56,7 @@ impl SqliteProjectRepository {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS artwork (id TEXT PRIMARY KEY, data TEXT NOT NULL, revision INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS projects_updated_at_idx ON projects(updated_at DESC);",
         )?;
         Ok(Self {
@@ -68,6 +72,46 @@ impl ProjectRepository for SqliteProjectRepository {
     }
     fn location(&self) -> String {
         self.path.clone()
+    }
+    fn artwork(&self, key: &str) -> Result<Option<Library>, String> {
+        let db = self
+            .connection
+            .lock()
+            .map_err(|_| "Could not open library.")?;
+        let row: Option<String> = db
+            .query_row("SELECT data FROM artwork WHERE id=?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|_| "Could not load library.")?;
+        row.map(|json| {
+            serde_json::from_str(&json).map_err(|_| "Invalid artwork library.".to_owned())
+        })
+        .transpose()
+    }
+    fn save_artwork(&self, key: &str, data: &Library) -> Result<bool, String> {
+        let db = self
+            .connection
+            .lock()
+            .map_err(|_| "Could not open library.")?;
+        let json = serde_json::to_string(data).map_err(|_| "Invalid library.")?;
+        let sql = if data.revision == 1 {
+            "INSERT OR IGNORE INTO artwork (id,data,revision) VALUES (?1,?2,?3)"
+        } else {
+            "UPDATE artwork SET data=?2,revision=?3 WHERE id=?1 AND revision=?3-1"
+        };
+        db.execute(sql, params![key, json, data.revision])
+            .map(|n| n == 1)
+            .map_err(|_| "Could not save artwork.".into())
+    }
+    fn delete_artwork(&self, key: &str) -> Result<(), String> {
+        let db = self
+            .connection
+            .lock()
+            .map_err(|_| "Could not open library.")?;
+        db.execute("DELETE FROM artwork WHERE id=?1", [key])
+            .map(|_| ())
+            .map_err(|_| "Could not remove artwork.".into())
     }
     fn list(&self) -> Result<Vec<Project>, String> {
         let connection = self
@@ -181,18 +225,68 @@ impl ProjectRepository for SupabaseProjectRepository {
     fn location(&self) -> String {
         "Supabase project database".into()
     }
-    fn list(&self) -> Result<Vec<Project>, String> {
-        let rows: Vec<DataRow> = self
+    // Keep account metadata separate from UUID project records in the existing
+    // service-only table. No additional dashboard migration is required.
+    fn artwork(&self, key: &str) -> Result<Option<Library>, String> {
+        #[derive(Deserialize)]
+        struct Row {
+            data: Library,
+        }
+        let rows: Vec<Row> = self
             .request(
                 self.client
                     .get(self.endpoint())
-                    .query(&[("select", "data"), ("order", "updated_at.desc")]),
+                    .query(&[("select", "data"), ("id", &format!("eq.{key}"))]),
             )?
+            .json()
+            .map_err(|_| "Invalid artwork library.")?;
+        Ok(rows.into_iter().next().map(|r| r.data))
+    }
+    fn save_artwork(&self, key: &str, data: &Library) -> Result<bool, String> {
+        let row = serde_json::json!({"id":key,"data":data,"updated_at":data.revision});
+        let req = if data.revision == 1 {
+            self.client.post(self.endpoint()).header(
+                "Prefer",
+                "resolution=ignore-duplicates,return=representation",
+            )
+        } else {
+            self.client
+                .patch(self.endpoint())
+                .query(&[
+                    ("id", format!("eq.{key}")),
+                    ("updated_at", format!("eq.{}", data.revision - 1)),
+                ])
+                .header("Prefer", "return=representation")
+        };
+        let rows: Vec<serde_json::Value> = self
+            .request(req.query(&[("select", "id")]).json(&row))?
+            .json()
+            .map_err(|_| "Could not confirm artwork save.")?;
+        Ok(rows.len() == 1)
+    }
+    fn delete_artwork(&self, key: &str) -> Result<(), String> {
+        self.request(
+            self.client
+                .delete(self.endpoint())
+                .query(&[("id", format!("eq.{key}"))]),
+        )?;
+        Ok(())
+    }
+    fn list(&self) -> Result<Vec<Project>, String> {
+        let rows: Vec<DataRow> = self
+            .request(self.client.get(self.endpoint()).query(&[
+                ("select", "data"),
+                ("order", "updated_at.desc"),
+                ("id", "not.like.art-*"),
+            ]))?
             .json()
             .map_err(|_| "Could not decode projects from Supabase.")?;
         Ok(rows.into_iter().map(|row| row.data).collect())
     }
     fn get(&self, id: &str) -> Result<Option<Project>, String> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Ok(None);
+        }
         let rows: Vec<DataRow> = self
             .request(
                 self.client
@@ -207,6 +301,12 @@ impl ProjectRepository for SupabaseProjectRepository {
         self.save_batch(std::slice::from_ref(project))
     }
     fn save_batch(&self, projects: &[Project]) -> Result<(), String> {
+        if projects
+            .iter()
+            .any(|p| uuid::Uuid::parse_str(&p.id).is_err())
+        {
+            return Err("Invalid project ID.".into());
+        }
         let rows: Vec<_> = projects.iter().map(|project| serde_json::json!({"id": project.id, "data": project, "updated_at": project.updated_at})).collect();
         self.request(
             self.client
@@ -218,6 +318,9 @@ impl ProjectRepository for SupabaseProjectRepository {
         Ok(())
     }
     fn delete(&self, id: &str) -> Result<bool, String> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Ok(false);
+        }
         let rows: Vec<serde_json::Value> = self
             .request(
                 self.client
@@ -228,5 +331,31 @@ impl ProjectRepository for SupabaseProjectRepository {
             .json()
             .map_err(|_| "Could not confirm project deletion in Supabase.")?;
         Ok(!rows.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artwork_is_private_and_rejects_concurrent_revisions() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE artwork (id TEXT PRIMARY KEY, data TEXT NOT NULL, revision INTEGER NOT NULL);").unwrap();
+        let db = SqliteProjectRepository {
+            connection: Mutex::new(connection),
+            path: String::new(),
+        };
+        let mut data = Library::default();
+        data.revision = 1;
+        assert!(db.save_artwork("art-first", &data).unwrap());
+        assert!(db.artwork("art-second").unwrap().is_none());
+        assert!(!db.save_artwork("art-first", &data).unwrap());
+        data.revision = 2;
+        assert!(db.save_artwork("art-first", &data).unwrap());
+        assert!(!db.save_artwork("art-first", &data).unwrap());
+        assert_eq!(db.artwork("art-first").unwrap().unwrap().revision, 2);
+        db.delete_artwork("art-first").unwrap();
+        assert!(db.artwork("art-first").unwrap().is_none());
     }
 }

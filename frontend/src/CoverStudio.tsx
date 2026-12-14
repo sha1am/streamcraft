@@ -1,173 +1,72 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, ImagePlus, RotateCcw } from 'lucide-react'
-import { drawCoverCard, naturalFrame, portraitImage, readImage, type Framing, type Portrait } from './coverCard'
+import { drawCoverCard, naturalFrame, portraitImage, readImage, type Portrait } from './coverCard'
 import { downloadCard } from './titleCard'
 import type { Project } from './types'
+import { accept, maxPhotos, type Artwork } from './artwork'
 
-type Library = { cover: File | null; photos: File[]; active?: number[]; version?: string }
-type Settings = { pose: number; version?: string; frame: Framing; theme: number }
-const emptyLibrary: Library = { cover: null, photos: [] }
-const defaultSettings: Settings = { pose: -1, frame: naturalFrame, theme: -1 }
-const maxPhotos = 24
-const accept = 'image/jpeg,image/png,image/webp'
-
-// Store files once per book on this device. They never enter the project API or JSON exports.
-function library(key: string, value?: Library): Promise<Library> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('streamcraft-artwork', 1)
-    request.onupgradeneeded = () => request.result.createObjectStore('library')
-    request.onerror = () => reject(request.error)
-    request.onsuccess = () => {
-      const db = request.result
-      const tx = db.transaction('library', value ? 'readwrite' : 'readonly')
-      const store = tx.objectStore('library')
-      const operation = value ? store.put(value, key) : store.get(key)
-      tx.oncomplete = () => { db.close(); resolve(value ?? operation.result ?? emptyLibrary) }
-      tx.onabort = () => { db.close(); reject(tx.error) }
-    }
-  })
+export function ArtworkStatus({ art }: { art: Artwork }) {
+  if (art.error) return <div className="art-error" role="alert">{art.error} <button className="text-button" onClick={art.reload}>Reload artwork</button></div>
+  if (!art.files) return <p className="art-note" role="status">Loading artwork…</p>
+  if (art.legacy && !art.saving && !art.progress) return <div className="art-actions">
+    <span className="art-note">Found {art.legacy.photos.length} portraits and your previous choices in this browser.</span>
+    <button className="button button-secondary" onClick={() => void art.changeFiles('import', [])}>Import to {art.authenticated ? 'my account' : 'local workspace'}</button>
+  </div>
+  return <p className="art-note" role="status">{art.progress || (art.saving ? 'Saving artwork…' : art.authenticated ? 'Synced with your account' : 'Local workspace')}</p>
 }
 
-function getSettings(id: string): Settings {
-  try {
-    return JSON.parse(localStorage.getItem('art:' + id) || 'null') ?? defaultSettings
-  } catch { return defaultSettings }
-}
-
-function PortraitPreview({ file }: { file: File }) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    let current = true
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.onload = () => {
-      if (current && ref.current) {
-        const canvas = ref.current
-        const size = Math.min(img.width, img.height)
-        canvas.width = canvas.height = 160
-        canvas.getContext('2d')?.drawImage(img, (img.width - size) / 2, (img.height - size) / 2, size, size, 0, 0, 160, 160)
-      }
-      URL.revokeObjectURL(url)
-    }
-    img.onerror = () => URL.revokeObjectURL(url)
-    img.src = url
-    return () => { current = false; URL.revokeObjectURL(url) }
-  }, [file])
-  return <canvas ref={ref} role="img" aria-label={file.name} />
-}
-
-export function CoverStudio({ project, edit = false }: { project: Project; edit?: boolean }) {
-  const key = project.seriesParentId || project.id
+export function CoverStudio({ project, art, edit = false }: { project: Project; art: Artwork; edit?: boolean }) {
+  const { files, settings, adjust, changeFiles, save, saving, progress } = art
   const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
   const chapter = Number(project.name.match(/^chapter\s+(\d+)/i)?.[1] || 0)
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [files, setFiles] = useState<Library | null>(null)
-  const [portrait, setPortrait] = useState<{ source: File; value: Portrait } | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [cover, setCover] = useState<HTMLImageElement | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [portrait, setPortrait] = useState<{ source: string; value: Portrait } | null>(null)
+  const [loaded, setLoaded] = useState<{ source: string | null; image: HTMLImageElement | null }>()
   const [error, setError] = useState('')
-  const [settings, setSettings] = useState(() => getSettings(project.id))
-  const { frame, theme } = settings
-  const pose = settings.pose >= 0 && settings.version !== files?.version ? -1 : settings.pose
+  const { frame, theme, pose } = settings
   const photos = files?.photos ?? []
   const indices = photos.map((_, i) => i)
   const rotation = files?.active ?? indices
   const automatic = pose === -1 || pose >= photos.length
   const active = automatic && rotation.length ? rotation[chapter % rotation.length] : pose
   const sourcePhoto = photos[active]
-  const selected = portrait && portrait.source === sourcePhoto ? portrait.value : null
+  const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
+  const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
+  const source = files?.cover ? art.photoUrl(files.cover) : project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
+  const loading = loaded?.source !== source
+  const cover = loaded?.image ?? null
   const ready = !loading && (!sourcePhoto || selected !== null) && Boolean(cover || selected)
   const palette = theme < 0 ? (chapter + 2) % 3 : theme
 
   useEffect(() => {
     let current = true
-    library(key).then(saved => {
-      if (current) setFiles(saved)
-    }).catch(() => {
-      if (!current) return
-      setFiles(emptyLibrary)
-      setError('Browser storage is blocked. Files will only be available in this view.')
-    })
-    return () => { current = false }
-  }, [key])
-
-  const source = !files ? undefined : files.cover ?? (project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null)
-  useEffect(() => {
-    if (source === undefined) return
-    let current = true
     const book = source ? readImage(source).catch(() => null) : Promise.resolve(null)
     book.then(image => {
       if (!current) return
-      setCover(image)
-      setLoading(false)
+      setLoaded({ source, image })
     })
     return () => { current = false }
   }, [source])
 
   // Only the selected portrait needs a full-resolution decode for the canvas.
   useEffect(() => {
-    if (!sourcePhoto) return
+    if (!portraitUrl) return
     let current = true
-    readImage(sourcePhoto).then(image => {
-      if (current) setPortrait({ source: sourcePhoto, value: portraitImage(image) })
+    readImage(portraitUrl).then(image => {
+      if (current) setPortrait({ source: portraitUrl, value: portraitImage(image) })
     }).catch(() => {
       if (current) setError('Could not load this portrait. Choose another image.')
     })
     return () => { current = false }
-  }, [sourcePhoto])
+  }, [portraitUrl])
 
   useEffect(() => {
     if (canvas.current && ready) drawCoverCard(canvas.current, title, cover, selected, frame, palette)
   }, [ready, title, cover, selected, frame, palette])
 
-  function adjust(changes: Partial<Settings>) {
-    const next = { ...settings, pose, version: files?.version, ...changes }
-    setSettings(next)
-    try { localStorage.setItem('art:' + project.id, JSON.stringify(next)) }
-    catch { setError('Browser storage is blocked. Your adjustments will only last for this view.') }
-  }
-
-  async function saveFiles(next: Library) {
-    setSaving(true)
-    if (files?.cover !== next.cover) setLoading(true)
-    setFiles(next)
-    try { await library(key, next) }
-    catch { setError('Could not save these files in your browser. Download the thumbnail before leaving.') }
-    finally { setSaving(false) }
-  }
-
-  async function changeFiles(kind: 'photos' | 'cover', input: File[], append = false) {
-    if (!files || saving) return
-    const existing = append ? photos : []
-    if (input.length + existing.length > maxPhotos || input.some(file => !accept.split(',').includes(file.type) || file.size > 12 * 1024 * 1024)) {
-      setError('Choose up to ' + maxPhotos + ' portraits in total. Use PNG, JPEG or WebP under 12 MB each.')
-      return
-    }
-    setError('')
-    setSaving(true)
-    try {
-      for (const file of input) {
-        const image = await readImage(file)
-        if (image.width * image.height > 25000000) throw new Error()
-      }
-    } catch {
-      setSaving(false)
-      setError('Choose readable images up to 25 megapixels each.')
-      return
-    }
-    if (kind === 'cover') return saveFiles({ ...files, cover: input[0] ?? null })
-    if (!append) adjust({ pose: -1, frame: naturalFrame })
-    await saveFiles({
-      ...files, photos: [...existing, ...input],
-      active: append ? files.active : undefined,
-      version: append ? files.version : crypto.randomUUID(),
-    })
-  }
-
   function chooseActive(next: number[]) {
     if (!files || saving) return
-    void saveFiles({ ...files, active: next.length === photos.length ? undefined : next })
+    save({ ...files, active: next.length === photos.length ? null : next })
   }
 
   async function download(format: 'png' | 'jpeg') {
@@ -197,7 +96,7 @@ export function CoverStudio({ project, edit = false }: { project: Project; edit?
       {!loading && !cover && project.seriesParentId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
       {error && <p className="art-error" role="alert">{error}</p>}
     </div>
-    {edit && <aside className="art-controls">
+    {edit && <fieldset className="art-controls" disabled={Boolean(progress)}>
       <div className="eyebrow">PORTRAITS · {photos.length} / {maxPhotos}</div>
       {photos.length < maxPhotos && input('photos', 'Add portraits', true)}
       {photos.length > 0 && <>
@@ -219,7 +118,7 @@ export function CoverStudio({ project, edit = false }: { project: Project; edit?
           {photos.map((photo, index) => <div className="pose-tile" key={index}>
             <button type="button" aria-pressed={!automatic && pose === index} title={'Pin ' + photo.name} aria-label={'Pin ' + photo.name}
               onClick={() => adjust({ pose: index, frame: naturalFrame })}>
-              <PortraitPreview file={photo} />
+              <img src={photo.preview} alt={photo.name} />
             </button>
             <label title="Use in Auto">
               <input type="checkbox" aria-label={'Use ' + photo.name + ' in Auto'} disabled={saving}
@@ -230,7 +129,7 @@ export function CoverStudio({ project, edit = false }: { project: Project; edit?
         </div>
         <details className="photo-manager"><summary>Manage portraits</summary>
           {input('photos', 'Replace all portraits')}
-          <button className="text-button" disabled={saving} onClick={() => { if (window.confirm('Remove saved portraits from this browser for this book or project?')) void changeFiles('photos', []) }}>Remove all portraits</button>
+          <button className="text-button" disabled={saving} onClick={() => { if (window.confirm('Remove these portraits and all their pins from this workspace on every device?')) void changeFiles('photos', []) }}>Remove all portraits</button>
         </details>
         {selected && <>
           {(['zoom', 'x', 'y'] as const).map(k => <label className="art-slider" key={k}>
@@ -248,7 +147,7 @@ export function CoverStudio({ project, edit = false }: { project: Project; edit?
       <div className="eyebrow">BOOK COVER</div>
       {input('cover', cover ? 'Change cover' : 'Choose cover')}
       {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesParentId ? 'Restore original cover' : 'Remove cover'}</button>}
-      <p>Photos and custom covers stay in this browser{project.seriesParentId ? ' and apply to the whole series' : ''}. Layout and framing apply to this stream.</p>
-    </aside>}
+      <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {project.seriesParentId && 'Active photos apply to the whole series.'} Pins, colors and framing apply to this stream.</p>
+    </fieldset>}
   </div>
 }

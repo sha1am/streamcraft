@@ -31,7 +31,8 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './api'
-import { CoverStudio } from './CoverStudio'
+import { ArtworkStatus, CoverStudio } from './CoverStudio'
+import { useArtwork } from './artwork'
 import { drawTitleCard, downloadCard } from './titleCard'
 import type { BookEpisodePlan, Brief, ContentType, Project, ProviderSettings, ThumbnailVersion, WorkspaceSection } from './types'
 
@@ -858,14 +859,6 @@ function ContentSection({ project, busy, onUpdate, onAction, onCopy, onNext }: {
   )
 }
 
-function coverLayout(project: Project) {
-  try {
-    const choice = localStorage.getItem('layout:' + project.id)
-    if (choice) return choice === 'cover'
-  } catch { /* Use the project default when local storage is blocked. */ }
-  return Boolean(project.seriesParentId && !project.selectedConceptId)
-}
-
 function LivestreamCard({ project, book }: { project: Project; book: string }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
@@ -900,17 +893,17 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
   onGenerateImage: (conceptId: string, refinement: string) => Promise<void>; onSelectVersion: (id: string) => Promise<void>; onDeleteVersion: (id: string) => Promise<void>; onSettings: () => void; onNext: () => void
 }) {
   const live = project.contentType === 'Livestream'
-  const [useCover, setUseCover] = useState(() => live && coverLayout(project))
+  const art = useArtwork(project, live)
+  const useCover = live && art.useCover
   function chooseLayout(enabled: boolean) {
-    setUseCover(enabled)
-    try { localStorage.setItem('layout:' + project.id, enabled ? 'cover' : 'cards') }
-    catch { /* Editing and download still work without storage. */ }
+    art.adjust({ layout: enabled ? 'cover' : 'cards' })
   }
   const hasCards = live && project.concepts.some(item => item.name === 'Title card')
   const selected = project.concepts.find((concept) => concept.id === project.selectedConceptId) || project.concepts[0]
   const previewCard = live && ['Title card', 'Notebook', 'Index tab'].includes(selected?.name)
   const selectedIndex = Math.max(0, project.concepts.findIndex((concept) => concept.id === selected?.id))
   const [promptOpen, setPromptOpen] = useState(false)
+  if (live && (!art.files || art.error)) return <ArtworkStatus art={art} />
   function selectConcept(id: string) { onUpdate({ ...project, selectedConceptId: id }) }
   return (
     <section className="content-section thumbnail-section">
@@ -919,7 +912,8 @@ function ThumbnailSection({ book, project, busy, settings, onUpdate, onAction, o
         <button aria-pressed={useCover} onClick={() => chooseLayout(true)}>Cover &amp; portrait</button>
         <button aria-pressed={!useCover} onClick={() => chooseLayout(false)}>Title cards</button>
       </div>}
-      {useCover ? <CoverStudio project={project} edit /> : <>
+      {live && <ArtworkStatus art={art} />}
+      {useCover ? <CoverStudio project={project} art={art} edit /> : <>
       {!live && <div className="provider-note">These concepts are prompts for image generation.</div>}
       {selected ? <div className="thumbnail-workspace">
         <div className="thumbnail-main-column">
@@ -963,7 +957,9 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
 }) {
   const finalVersion = project.versions.find((version) => version.id === project.selectedThumbnailVersionId)
   const useCard = project.contentType === 'Livestream' && !finalVersion
-  const useCover = useCard && coverLayout(project)
+  const art = useArtwork(project, useCard)
+  if (useCard && (!art.files || art.error)) return <ArtworkStatus art={art} />
+  const useCover = useCard && art.useCover
   return (
     <section className="content-section export-section">
       <div className="section-lead"><div className="eyebrow">04 / EXPORT</div><h2>Ready when you are.</h2><p>Copy your finished words or download a bundle to keep the whole brief together.</p></div>
@@ -974,7 +970,7 @@ function ExportSection({ book, project, settings, onCopy, onExport, onDownloadTh
               <div><div className="eyebrow">LIVESTREAM THUMBNAIL</div><h3>{useCover ? 'Cover & portrait' : 'Title card'}</h3></div>
               <span className="export-status ready">1280 × 720</span>
             </div>
-            {useCover ? <CoverStudio project={project} /> : <LivestreamCard project={project} book={book} />}
+            {useCover ? <CoverStudio project={project} art={art} /> : <LivestreamCard project={project} book={book} />}
           </div> : <div className="export-card final-thumbnail-card"><div className="export-card-head"><div><div className="eyebrow">FINAL THUMBNAIL</div><h3>{finalVersion ? 'Selected thumbnail' : 'No final image yet'}</h3></div><span className={`export-status ${finalVersion ? 'ready' : ''}`}><span className="status-dot" />{finalVersion ? 'Selected' : 'Waiting for provider'}</span></div>{finalVersion ? <div className="final-image-preview"><img src={finalVersion.imageUrlOrStorageKey} alt="Selected final thumbnail" /></div> : <div className="export-image-empty"><ImageIcon size={22} /><span>Your selected image will appear here.</span><button className="text-button" onClick={onSettings}>Set up image generation <ArrowRight size={14} /></button></div>}<div className="export-download-actions"><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as PNG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/png') }}><Download size={15} /> Download PNG</button><button className="button button-secondary" disabled={!finalVersion} title={!finalVersion ? 'Generate and select a thumbnail after connecting a provider.' : 'Download as JPEG'} onClick={() => { if (finalVersion) void onDownloadThumbnail(finalVersion, 'image/jpeg') }}><Download size={15} /> Download JPEG</button></div><p className="export-size-note">Exports are 1280 × 720. Non-16:9 images are fitted with a dark margin.</p></div>}
           <div className="export-card copy-export-card"><div className="eyebrow">PUBLISHING COPY</div><h3>Take the words with you.</h3><div className="export-copy-row"><div><span>SELECTED TITLE</span><b>{project.content.selectedTitle || 'No title selected'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.selectedTitle, 'Title')} aria-label="Copy title"><Copy size={15} /></button></div><div className="export-copy-row"><div><span>DESCRIPTION</span><b className="export-description">{project.content.description ? `${project.content.description.slice(0, 155)}${project.content.description.length > 155 ? '…' : ''}` : 'No description yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.description, 'Description')} aria-label="Copy description"><Copy size={15} /></button></div>{project.content.pinnedComment && <div className="export-copy-row"><div><span>PINNED COMMENT</span><b className="export-description">{project.content.pinnedComment || 'No pinned comment yet'}</b></div><button className="icon-button" onClick={() => void onCopy(project.content.pinnedComment, 'Pinned comment')} aria-label="Copy pinned comment"><Copy size={15} /></button></div>}</div>
         </div>
