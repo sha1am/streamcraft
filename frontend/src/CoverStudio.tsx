@@ -1,6 +1,11 @@
+import "@fontsource-variable/montserrat"
+
 import { useEffect, useRef, useState } from 'react'
 import { Download, ImagePlus, RotateCcw } from 'lucide-react'
 import { drawCoverCard, naturalFrame, portraitImage, readImage, type Portrait } from './coverCard'
+import { heading } from './publishing'
+import { defaults, loadType, themeFor } from './composition'
+import { DesignControls } from './DesignControls'
 import { downloadCard } from './titleCard'
 import type { Project } from './types'
 import { accept, maxPhotos, type Artwork } from './artwork'
@@ -15,10 +20,13 @@ export function ArtworkStatus({ art }: { art: Artwork }) {
   return <p className="art-note" role="status">{art.progress || (art.saving ? 'Saving artwork…' : art.authenticated ? 'Synced with your account' : 'Local workspace')}</p>
 }
 
-export function CoverStudio({ project, art, edit = false, index = 0, notes = false, onReady }: { project: Project; art: Artwork; edit?: boolean; index?: number; notes?: boolean; onReady?: (ready: boolean) => void }) {
+export function CoverStudio({ project, art, edit = false, index = 0, notes = false, onReady, canGenerate = false }: { project: Project; art: Artwork; edit?: boolean; index?: number; notes?: boolean; onReady?: (ready: boolean) => void; canGenerate?: boolean }) {
   const { files, settings, adjust, changeFiles, save, saving, progress } = art
   const title = project.content.selectedTitle.trim() || project.brief.topic.trim() || project.name
-  const chapter = Number(project.name.match(/^chapter\s+(\d+)/i)?.[1] || index)
+  const chapter = (project.video?.number ?? index + 1) - 1
+  const design = { ...defaults, ...settings.design }
+  const cards = !art.useCover
+  const [background, setBackground] = useState<{ source: string | null; image: HTMLImageElement | null }>()
   const canvas = useRef<HTMLCanvasElement>(null)
   const [portrait, setPortrait] = useState<{ source: string; value: Portrait } | null>(null)
   const [loaded, setLoaded] = useState<{ source: string | null; image: HTMLImageElement | null }>()
@@ -29,14 +37,23 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   const rotation = files?.active ?? indices
   const automatic = pose === -1 || pose >= photos.length
   const active = automatic && rotation.length ? rotation[chapter % rotation.length] : pose
-  const sourcePhoto = photos[active]
+  const sourcePhoto = cards ? undefined : photos[active]
   const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
   const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
-  const source = files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
+  const source = cards || design.hideBook ? null : files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
-  const ready = !loading && (!sourcePhoto || selected !== null) && Boolean(cover || selected || project.seriesEpisodeId)
-  const palette = theme < 0 ? (chapter + 2) % 3 : theme
+  const palette = theme < 0 ? themeFor(design.instructions || project.video?.instructions || '') : theme
+  const backdrop = art.backgroundUrl || (palette === 2 ? '/studio-teal.png' : null)
+  const ready = !loading && (!sourcePhoto || selected !== null) && background?.source === backdrop
+  useEffect(() => {
+    let current = true
+    const bitmap = backdrop ? readImage(backdrop).catch(() => null) : Promise.resolve(null)
+    void Promise.all([bitmap,loadType()]).then(([image])=>{
+      if (current) setBackground({ source: backdrop, image })
+    })
+    return () => { current = false }
+  },[backdrop])
 
   useEffect(() => {
     let current = true
@@ -61,8 +78,13 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   }, [portraitUrl])
 
   useEffect(() => {
-    if (canvas.current && ready) drawCoverCard(canvas.current, title, cover, selected, frame, palette)
-  }, [ready, title, cover, selected, frame, palette])
+    if (canvas.current && ready) {
+      const identity = heading(project,index)
+      if (!project.video) identity.topic = title
+      drawCoverCard(canvas.current, identity, cover, selected, frame, palette,
+        { ...defaults, ...settings.design }, background.image)
+    }
+  }, [ready, title, cover, selected, frame, palette, project, index, settings.design, background])
 
   useEffect(() => { onReady?.(ready) }, [ready, onReady])
 
@@ -77,7 +99,7 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
     catch { setError('Could not download the thumbnail. Try another browser.') }
   }
 
-  const input = (kind: 'photos' | 'cover', label: string, append = false) => <label className="button button-secondary image-input">
+  const input = (kind: 'photos' | 'cover' | 'background', label: string, append = false) => <label className="button button-secondary image-input">
     <ImagePlus size={15} />{label}
     <input type="file" aria-label={label} multiple={kind === 'photos'} accept={accept} disabled={!files || saving}
       onChange={event => {
@@ -95,16 +117,21 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('png')}><Download size={15} />Download PNG</button>
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('jpeg')}><Download size={15} />Download JPEG</button>
       </div>
-      {!loading && !cover && !notes && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
+      {source && !loading && !cover && !notes && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
+      {art.backgroundUrl && ready && !background.image && <p role="alert" className="art-error">The background could not load. Showing a fallback.</p>}
       {error && <p className="art-error" role="alert">{error}</p>}
     </div>
     {edit && <fieldset className="art-controls" disabled={Boolean(progress)}>
+      <DesignControls art={art} design={design} palette={palette} project={project} canGenerate={canGenerate} />
+      {input('background', 'Upload background')}
+      {art.backgroundUrl && <button className="text-button" onClick={()=>adjust({background:null})}>Restore built-in artwork</button>}
+      {!cards && <>
       <div className="eyebrow">PORTRAITS · {photos.length} / {maxPhotos}</div>
       {!art.shared && photos.length < maxPhotos && input('photos', 'Add portraits', true)}
       {photos.length > 0 && <>
         <div className="art-actions photo-mode">
           <button className="text-button" aria-pressed={automatic} onClick={() => adjust({ pose: -1, frame: naturalFrame })}>Auto</button>
-          {cover && <button className="text-button" aria-pressed={pose === -2} onClick={() => adjust({ pose: -2 })}>Cover only</button>}
+          <button className="text-button" aria-pressed={pose === -2} onClick={() => adjust({ pose: -2 })}>No portrait</button>
         </div>
         <div className="pose-details" aria-live="polite">
           {sourcePhoto && <strong>{automatic ? 'Using ' : 'Pinned to this stream · '}{sourcePhoto.name.replace(/\.[^.]+$/, '')}</strong>}
@@ -136,19 +163,21 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
         {selected && <>
           {(['zoom', 'x', 'y'] as const).map(k => <label className="art-slider" key={k}>
             {k === 'zoom' ? 'Size' : k === 'x' ? 'Horizontal' : 'Vertical'}
-            <input type="range" min={k === 'zoom' ? 1 : k === 'y' && selected.cutout ? 0 : -150} max={k === 'zoom' ? 1.8 : k === 'y' && selected.cutout ? Math.floor(704 * (frame.zoom - 1)) : 150} step={k === 'zoom' ? .01 : 1}
+            <input type="range" min={k === 'zoom' ? .65 : -150} max={k === 'zoom' ? 1.8 : k === 'y' && selected.cutout ? Math.max(150, Math.floor(704 * (frame.zoom - 1))) : 150} step={k === 'zoom' ? .01 : 1}
               value={frame[k]} onChange={e => adjust({ frame: { ...frame, [k]: Number(e.target.value), ...(k === 'zoom' && selected.cutout ? { y: 0 } : {}) } })}/>
           </label>)}
           <button className="text-button" onClick={() => adjust({ frame: naturalFrame })}><RotateCcw size={12}/> Reset framing</button>
         </>}
       </>}
+      </>}
       <div className="eyebrow">COLOR</div>
       <div className="art-actions">
-        {['Auto', 'Gold', 'Peach', 'Lime'].map((name, index) => <button key={name} className="text-button" aria-pressed={theme === index - 1} onClick={() => adjust({ theme: index - 1 })}>{name}</button>)}
+        {['Auto', 'Gold', 'Peach', 'Teal & lime'].map((name, index) => <button key={name} className="text-button" aria-pressed={theme === index - 1} onClick={() => adjust({ theme: index - 1 })}>{name}</button>)}
       </div>
-      <div className="eyebrow">BOOK COVER</div>
+      {!cards && <><div className="eyebrow">BOOK COVER / REFERENCE</div>
       {input('cover', cover ? 'Change cover' : 'Choose cover')}
       {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesEpisodeId ? 'Restore original cover' : 'Remove cover'}</button>}
+      </>}
       <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {art.shared ? 'Auto uses your account cutouts.' : 'Active photos apply to the playlist.'} Pins, colors and framing apply to this stream.</p>
     </fieldset>}
   </div>

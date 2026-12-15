@@ -65,6 +65,7 @@ export interface BookSeries {
 }
 
 export interface Project {
+  video?: { playlistTitle: string; number: number; automaticDescription: boolean; author: string; instructions: string } | null
   id: string
   name: string
   contentType: ContentType
@@ -85,6 +86,8 @@ export interface Project {
 }
 
 export interface ProviderSettings {
+  studioArtwork: boolean
+  studioDescription: boolean
   textProvider: string
   textProviderIsDemo: boolean
   imageProviderConfigured: boolean

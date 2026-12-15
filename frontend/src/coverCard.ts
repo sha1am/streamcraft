@@ -1,3 +1,6 @@
+import { compose, schemes, type Design } from './composition'
+import type { Heading } from './publishing'
+
 // Cover, chapter lettering and portrait stay separate so edits are lossless.
 export type Portrait = { image: HTMLImageElement; cutout: boolean }
 export type Framing = { zoom: number; x: number; y: number }
@@ -115,93 +118,71 @@ function paintPerson(c: CanvasRenderingContext2D, photo: Portrait, frame: Framin
   c.restore()
 }
 
-// Prefer fewer lines and avoid leaving a single short word on its own.
-function headline(c: CanvasRenderingContext2D, text: string, x: number, y: number, width: number, height: number) {
-  const words = text.split(/\s+/)
-  let size = 110
-  let lines: string[] = []
-  for (; size >= 30; size -= 2) {
-    c.font = '900 ' + size + 'px Arial, sans-serif'
-    lines = []
-    for (const word of words) {
-      const last = lines.length - 1
-      if (last >= 0 && c.measureText(lines[last] + ' ' + word).width <= width) lines[last] += ' ' + word
-      else lines.push(word)
-    }
-    if (lines.length * size > height || lines.some(line => c.measureText(line).width > width)) continue
-    if (lines.length > 1 && lines.some(line => line.length <= 2) && size > 70) continue
-    break
-  }
-  c.fillStyle = '#fffdf3'
-  c.shadowColor = '#05081970'
-  c.shadowBlur = 9
-  c.shadowOffsetY = 5
-  const spacing = Math.min(height / lines.length, size * 1.01)
-  lines.forEach((line, i) => c.fillText(line, x, y + (i - (lines.length - 1) / 2) * spacing, width))
-}
-
-export function drawCoverCard(canvas: HTMLCanvasElement, title: string, cover: HTMLImageElement | null,
-  portrait: Portrait | null, frame: Framing = naturalFrame, theme = 0) {
-  canvas.width = 1280
-  canvas.height = 720
-  const c = canvas.getContext('2d')!
-  const [base, extra] = title.split('|').map(part => part.trim())
-  const chapter = base.match(/^chapter\s+(\d+)\s*[:—-]\s*(.+)$/i)
-  const intro = /^preface and intro$/i.test(extra || '')
-  const heading = intro ? 'Preface and Intro' : chapter?.[2] || base || title
-  const [bg, glow, accent] = [
-    ['#0c1330', '#3651af', '#ffdb4d'],
-    ['#1a102c', '#883989', '#ffad62'],
-    ['#051f28', '#07877d', '#cdff69'],
-  ][theme % 3]
-  const gradient = c.createRadialGradient(965, 275, 20, 930, 308, 865)
-  gradient.addColorStop(0, glow)
-  gradient.addColorStop(1, bg)
+export function drawCoverCard(canvas: HTMLCanvasElement, heading: Heading, cover: HTMLImageElement | null,
+  portrait: Portrait | null, frame: Framing, theme: number, design: Design, artwork: HTMLImageElement | null) {
+  const layer = document.createElement('canvas')
+  layer.width = 2560
+  layer.height = 1440
+  const c = layer.getContext('2d')!
+  c.scale(2,2)
+  c.imageSmoothingQuality = 'high'
+  const [bg, glow, bright] = schemes[theme]
+  const accent = design.accent || bright
+  const gradient = c.createRadialGradient(965,275,20,930,308,865)
+  gradient.addColorStop(0,glow)
+  gradient.addColorStop(1,bg)
   c.fillStyle = gradient
-  c.fillRect(0, 0, 1280, 720)
-  c.fillStyle = '#ffffff10'
-  for (let x = 12; x < 1280; x += 22) {
-    for (let y = 10; y < 720; y += 22) {
-      if (x + y < 580 || x > 740) c.fillRect(x, y, 3, 3)
+  c.fillRect(0,0,1280,720)
+  if (artwork) {
+    const s = Math.max(1280/artwork.width,720/artwork.height)
+    const w=artwork.width*s, h=artwork.height*s
+    c.drawImage(artwork,(1280-w)/2,(720-h)/2,w,h)
+    const shade = c.createLinearGradient(0,0,0,720)
+    shade.addColorStop(0,'#00141815')
+    shade.addColorStop(.62,'#00161c6b')
+    shade.addColorStop(1,'#03181592')
+    c.fillStyle=shade
+    c.fillRect(0,0,1280,720)
+  }
+  c.fillStyle='#dcfff92e'
+  for (let x=12;x<1280;x+=22) for (let y=10;y<370;y+=22) {
+    c.globalAlpha=Math.max(0,1-y/360)
+    c.beginPath(); c.arc(x,y,1.45,0,Math.PI*2); c.fill()
+  }
+  c.globalAlpha=1
+  if (portrait) {
+    c.fillStyle=accent
+    c.beginPath(); c.arc(994,372,310,0,Math.PI*2); c.fill()
+    paintPerson(c,portrait,frame,accent)
+  } else {
+    // A stack of fine rings balances a cover or a text-only session.
+    for (let i=0;i<13;i++) {
+      c.strokeStyle=accent+'65'
+      c.lineWidth=2
+      c.beginPath(); c.arc(1110,85,90+i*19,0,Math.PI*2); c.stroke()
     }
   }
-  c.textBaseline = 'middle'
-  const pair = Boolean(cover && portrait)
-  if (portrait) {
-    c.fillStyle = accent
-    c.beginPath()
-    c.arc(1002, 380, 298, 0, Math.PI * 2)
-    c.fill()
-    paintPerson(c, portrait, frame, accent)
+  if (cover) {
+    const height=Math.min(design.bookHeight,(design.textY-86)/1.1,(design.liveX-121*design.liveScale-6)/.98)
+    const x=Math.max(height*.49,Math.min(design.bookX,design.liveX-119*design.liveScale-.49*height))
+    const y=Math.min(design.textY-79-height*.55, Math.max(height*.55+4,design.bookY))
+    paintBook(c,cover,x,y,height)
+    if (design.arrow && design.liveY<174 && x+height*.47<420) {
+      c.save()
+      c.strokeStyle=accent
+      c.lineWidth=13
+      c.lineCap='round'
+      c.lineJoin='round'
+      c.beginPath()
+      c.moveTo(625,315)
+      c.bezierCurveTo(625,234,548,191,430,243)
+      c.moveTo(467,194); c.lineTo(430,243); c.lineTo(491,261)
+      c.stroke()
+      c.restore()
+    }
   }
-  if (cover) paintBook(c, cover, pair ? 223 : 985, pair ? 240 : 353, pair ? 372 : 556)
-  const x = pair ? 420 : 62
-  c.save()
-  c.translate(x, pair ? 104 : 94)
-  c.rotate(-.045)
-  c.fillStyle = accent
-  c.fillRect(-6, -34, 256, 72)
-  c.fillStyle = bg
-  c.font = '900 42px Arial, sans-serif'
-  c.textAlign = 'center'
-  c.fillText(chapter ? 'CHAPTER' : 'LIVE', 122, 5, 232)
-  c.restore()
-  if (chapter) {
-    c.font = '900 215px Arial, sans-serif'
-    c.fillStyle = accent
-    c.fillText(chapter[1].padStart(2, '0'), x - 8, pair ? 281 : 267, 263)
-  } else if (pair) {
-    // Hand-drawn arrow leading from the glance to the actual cover.
-    c.strokeStyle = accent
-    c.lineWidth = 13
-    c.lineCap = 'round'
-    c.lineJoin = 'round'
-    c.beginPath()
-    c.moveTo(664, 330)
-    c.bezierCurveTo(660, 222, 555, 203, 433, 265)
-    c.moveTo(470, 205); c.lineTo(433, 265); c.lineTo(504, 278)
-    c.stroke()
-  }
-  if (pair) headline(c, heading, 52, 568, 630, 188)
-  else headline(c, heading, 56, chapter ? 524 : 384, 620, chapter ? 255 : 396)
+  compose(c,heading,design,accent,Boolean(portrait))
+  const output=canvas.getContext('2d')!
+  output.imageSmoothingQuality='high'
+  output.drawImage(layer,0,0,canvas.width,canvas.height)
 }

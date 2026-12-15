@@ -40,6 +40,10 @@ struct Photo {
 struct Settings {
     #[serde(default, rename = "photoId")]
     photo_id: Option<Uuid>,
+    #[serde(default)]
+    design: Option<serde_json::Value>,
+    #[serde(default)]
+    background: Option<Uuid>,
     pose: i16,
     theme: i16,
     frame: Frame,
@@ -64,12 +68,20 @@ impl Library {
             .iter()
             .chain(self.cover.iter())
             .map(|f| f.id)
+            .chain(self.streams.values().filter_map(|s| s.background))
             .collect()
     }
     fn valid(&self) -> bool {
         self.photos.len() <= 24
             && self.streams.len() <= 1000
-            && self.ids().len() == self.photos.len() + usize::from(self.cover.is_some())
+            && self
+                .photos
+                .iter()
+                .chain(self.cover.iter())
+                .map(|f| f.id)
+                .collect::<HashSet<_>>()
+                .len()
+                == self.photos.len() + usize::from(self.cover.is_some())
             && self.photos.iter().chain(self.cover.iter()).all(|p| {
                 p.name.len() <= 1024
                     && p.preview.len() <= 32000
@@ -81,7 +93,10 @@ impl Library {
             && self.streams.values().all(|s| {
                 (-2..24).contains(&s.pose)
                     && (-1..=2).contains(&s.theme)
-                    && (1.0..=1.8).contains(&s.frame.zoom)
+                    && s.design
+                        .as_ref()
+                        .is_none_or(|d| d.is_object() && d.to_string().len() < 4096)
+                    && (0.65..=1.8).contains(&s.frame.zoom)
                     && s.frame.x.abs() <= 150.0
                     && (-150.0..=565.0).contains(&s.frame.y)
             })

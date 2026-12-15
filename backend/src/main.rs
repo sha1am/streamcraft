@@ -3,6 +3,8 @@ mod artwork;
 mod book_ingest;
 mod livestream;
 mod planning;
+mod publishing;
+mod studio;
 use livestream::Reading;
 mod models;
 mod providers;
@@ -58,6 +60,8 @@ struct BasicCredentials {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderSettings {
+    studio_artwork: bool,
+    studio_description: bool,
     text_provider: String,
     text_provider_is_demo: bool,
     image_provider_configured: bool,
@@ -105,13 +109,15 @@ fn supabase_is_configured() -> bool {
 }
 
 fn require_project(state: &AppState, id: &str) -> Result<Project, ApiError> {
-    state
+    let mut project = state
         .projects
         .get(id)
         .map_err(repo_error)?
         .ok_or_else(|| ApiError {
             error: "Project not found. Refresh the dashboard and try again.".into(),
-        })
+        })?;
+    publishing::hydrate_one(state, &mut project)?;
+    Ok(project)
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -124,6 +130,8 @@ async fn health() -> Json<serde_json::Value> {
 async fn settings(State(state): State<AppState>) -> Json<ProviderSettings> {
     let status = state.image_provider.status();
     Json(ProviderSettings {
+        studio_artwork: studio::enabled("background"),
+        studio_description: studio::enabled("description"),
         text_provider: state.text_provider.name().into(),
         text_provider_is_demo: state.text_provider.is_demo(),
         image_provider_configured: status.configured,
@@ -201,7 +209,9 @@ async fn require_basic_auth(
 }
 
 async fn list_projects(State(state): State<AppState>) -> Result<Json<Vec<Project>>, ApiError> {
-    Ok(Json(state.projects.list().map_err(repo_error)?))
+    let mut items = state.projects.list().map_err(repo_error)?;
+    publishing::hydrate(&mut items);
+    Ok(Json(items))
 }
 
 async fn create_project(
@@ -232,7 +242,8 @@ async fn create_project(
         }
     }
     let timestamp = now();
-    let project = Project {
+    let mut project = Project {
+        video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
         name: name.into(),
@@ -254,6 +265,7 @@ async fn create_project(
         created_at: timestamp,
         updated_at: timestamp,
     };
+    publishing::hydrate_one(&state, &mut project)?;
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
 }
@@ -265,10 +277,26 @@ async fn upload_book_series(
     mut multipart: Multipart,
 ) -> Result<Json<Project>, ApiError> {
     let mut prompt = None;
+    let mut playlist_title = None;
     let mut upload: Option<(String, Vec<u8>)> = None;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| ApiError {
         error: "Could not read the uploaded form. Choose a PDF or EPUB and try again.".into(),
     })? {
+        if field.name() == Some("playlistTitle") {
+            let title = field
+                .text()
+                .await
+                .map_err(|_| repo_error("Could not read the playlist title.".into()))?;
+            if title.chars().count() > 140 || title.contains(['\r', '\n']) {
+                return Err(repo_error(
+                    "Use one line of up to 140 characters for the playlist title.".into(),
+                ));
+            }
+            if !title.trim().is_empty() {
+                playlist_title = Some(title);
+            }
+            continue;
+        }
         if field.name() == Some("prompt") {
             let text = field
                 .text()
@@ -360,9 +388,10 @@ async fn upload_book_series(
     }
     let timestamp = now();
     let mut project = Project {
+        video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
-        name: series.title.clone(),
+        name: playlist_title.unwrap_or_else(|| series.title.clone()),
         content_type: "Book Series".into(),
         brief: Brief {
             topic: series.title.clone(),
@@ -393,7 +422,8 @@ async fn upload_book_series(
             .iter()
             .enumerate()
         {
-            let child = series_episode_project(&project, ep, &state);
+            let mut child = series_episode_project(&project, ep, &state);
+            publishing::prepare(&mut child, &project, i + 1);
             project.book_series.as_mut().unwrap().episodes[i].project_id = Some(child.id.clone());
             batch.push(child);
         }
@@ -418,7 +448,7 @@ fn plan_series(
     let mut episodes = vec![BookEpisodePlan {
         id: Uuid::new_v4().to_string(),
         number: 0,
-        title: limit_chars(&format!("{} | Preface and Intro", parsed.title), 140),
+        title: "Preface & Introduction".into(),
         kind: "intro".into(),
         context_excerpt: parsed.intro_excerpt,
         sections: Vec::new(),
@@ -526,8 +556,9 @@ fn series_episode_project(
     let series = parent.book_series.as_ref().expect("book series parent");
     let timestamp = now();
     let reading = Reading::new(series, episode);
-    let topic = reading.title(episode.title.trim());
+    let topic = episode.title.clone();
     let mut project = Project {
+        video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
         name: topic.clone(),
@@ -558,7 +589,6 @@ fn series_episode_project(
     project.concepts = state
         .text_provider
         .generate_concepts(&project, Some(&reading));
-    planning::customize(&mut project, series, episode);
     project
 }
 
@@ -618,6 +648,13 @@ async fn create_series_episodes(
         created.push(project);
     }
     series_project.updated_at = now();
+    for p in &mut created {
+        publishing::prepare(
+            p,
+            &series_project,
+            publishing::order(&series_project, p).unwrap() + 1,
+        );
+    }
     let mut projects_to_save = created.clone();
     projects_to_save.push(series_project.clone());
     state
@@ -651,12 +688,26 @@ async fn update_project(
             error: "Project names must be between 1 and 140 characters.".into(),
         });
     }
-    project.name = project.name.trim().into();
-    project.brief.topic = project.brief.topic.trim().into();
+    if project.series_parent_id.is_none() {
+        project.brief.topic = project.brief.topic.trim().into();
+    }
     project.updated_at = now();
     let saved = require_project(&state, &id)?;
     approval::editable(&saved)?;
     project.approved = None;
+    project.video = saved.video;
+    if let Some(v) = &mut project.video {
+        if project.brief.topic.trim().is_empty() || project.brief.topic.chars().count() > 140 {
+            return Err(repo_error(
+                "Provide a video topic of up to 140 characters.".into(),
+            ));
+        }
+        project.name = project.brief.topic.clone();
+        if project.content.description != saved.content.description {
+            v.automatic_description = false;
+        }
+        publishing::render(&mut project);
+    }
     project.is_playlist = saved.is_playlist || saved.book_series.is_some();
     project.content_type = saved.content_type;
     project.series_parent_id = saved.series_parent_id;
@@ -692,6 +743,7 @@ async fn duplicate_project(
     }
     project.selected_concept_id = None;
     project.approved = None;
+    project.video = None;
     project.versions.clear();
     project.selected_thumbnail_version_id = None;
     project.series_parent_id = None;
@@ -883,6 +935,10 @@ async fn generate_package(
     project.content = state
         .text_provider
         .generate_package(&project, project_reading(&state, &project)?.as_ref());
+    if let Some(v) = &mut project.video {
+        v.automatic_description = true;
+    }
+    publishing::render(&mut project);
     project.updated_at = now();
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
@@ -897,6 +953,11 @@ async fn regenerate_package_section(
     let suggestion = state
         .text_provider
         .generate_package(&project, project_reading(&state, &project)?.as_ref());
+    if section == "description"
+        && let Some(v) = &mut project.video
+    {
+        v.automatic_description = true;
+    }
     match section.as_str() {
         "title" => {
             project.content.title_ideas = suggestion.title_ideas;
@@ -912,6 +973,7 @@ async fn regenerate_package_section(
             });
         }
     }
+    publishing::render(&mut project);
     project.updated_at = now();
     state.projects.save(&project).map_err(repo_error)?;
     Ok(Json(project))
@@ -1094,6 +1156,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/artwork/{key}/files/{id}", get(artwork::image))
         .route("/api/book-series", post(upload_book_series))
+        .route(
+            "/api/projects/{id}/studio/{kind}",
+            post(studio::generate).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/artwork/{key}/account", post(artwork::use_for_account))
         .route(
             "/api/projects/{id}/approval",

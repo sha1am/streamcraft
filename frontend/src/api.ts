@@ -18,10 +18,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean }>('/health'),
   settings: () => request<ProviderSettings>('/settings'),
-  uploadBookSeries: async (file: File, prompt: string) => {
+  uploadBookSeries: async (file: File, prompt: string, playlistTitle: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('prompt', prompt)
+    form.append('playlistTitle', playlistTitle)
     const response = await fetch(`${API_BASE}/book-series`, { method: 'POST', body: form })
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string }
@@ -67,3 +68,12 @@ export const api = {
 }
 
 export type ConceptWithIndex = ThumbnailConcept & { index: number }
+
+export async function studioRequest(id: string, kind: 'background' | 'description', instructions = '') {
+  const response = await fetch(API_BASE + '/projects/' + id + '/studio/' + kind, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({instructions}),
+  })
+  if (!response.ok) throw new Error((await response.json().catch(()=>({}))).error || 'Generation failed.')
+  return response
+}

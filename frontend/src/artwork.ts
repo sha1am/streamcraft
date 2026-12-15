@@ -1,9 +1,10 @@
+import type { Design } from './composition'
 import { useEffect, useRef, useState } from 'react'
 import { naturalFrame, readImage, type Framing } from './coverCard'
 import type { Project } from './types'
 
 type Photo = { id: string; name: string; preview: string }
-type Settings = { pose: number; photoId?: string | null; frame: Framing; theme: number; layout?: 'cover' | 'cards' }
+type Settings = { background?: string | null; design?: Design; pose: number; photoId?: string | null; frame: Framing; theme: number; layout?: 'cover' | 'cards' }
 type Library = {
   revision: number; photos: Photo[]; cover: Photo | null; active?: number[] | null
   streams: Record<string, Settings>
@@ -107,7 +108,7 @@ export function useArtwork(project: Project | null, enabled: boolean) {
   const settings = account && stored.pose >= 0 ? {
     ...stored, pose: account.photos.findIndex(photo => photo.id === poseId),
   } : stored
-  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project?.seriesEpisodeId && !project.selectedConceptId)
+  const useCover = settings.layout ? settings.layout === 'cover' : Boolean(project?.video || (project?.seriesEpisodeId && !project.selectedConceptId))
 
   useEffect(() => {
     if (!enabled) return
@@ -179,7 +180,7 @@ export function useArtwork(project: Project | null, enabled: boolean) {
     save({ ...files, streams: { ...files.streams, [streamId]: next } })
   }
 
-  async function changeFiles(kind: 'photos' | 'cover' | 'import', input: File[], append = false) {
+  async function changeFiles(kind: 'photos' | 'cover' | 'background' | 'import', input: File[], append = false) {
     if (!workspace || !files || progress || saving) return
     const existing = append ? files.photos : []
     const imported = kind === 'import' ? legacy : undefined
@@ -202,6 +203,8 @@ export function useArtwork(project: Project | null, enabled: boolean) {
       if (imported) {
         const cover = imported.cover ? uploaded.pop()! : null
         save({ ...files, photos: uploaded, cover, active: imported.active, streams: legacySettings([key, ...workspace.episodes], imported) })
+      } else if (kind === 'background') {
+        adjust({ background: uploaded[0]?.id ?? null })
       } else if (kind === 'cover') {
         save({ ...files, cover: uploaded[0] ?? null })
       } else {
@@ -218,6 +221,7 @@ export function useArtwork(project: Project | null, enabled: boolean) {
 
   return {
     files: files && account ? { ...files, photos: account.photos, active: account.active } : files,
+    backgroundUrl: settings.background ? url + "/files/" + settings.background : null,
     shared: Boolean(account), settings, useCover, adjust, save, changeFiles, saving, progress, error, legacy,
     authenticated: workspace?.authenticated,
     photoUrl: (photo: Photo) => (account && photo !== files?.cover ? poolUrl : url) + '/files/' + photo.id,

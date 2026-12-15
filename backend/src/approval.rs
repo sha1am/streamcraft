@@ -98,6 +98,20 @@ pub async fn accept(
                 "Add a title and description for this video.".into(),
             ));
         }
+        if project.content.selected_title.chars().count() > 100
+            || project.content.description.chars().count() > 5000
+        {
+            return Err(repo_error(
+                "YouTube allows 100 characters for a title and 5,000 for a description.".into(),
+            ));
+        }
+        if project.content.selected_title.contains(['<', '>'])
+            || project.content.description.contains(['<', '>'])
+        {
+            return Err(repo_error(
+                "Remove angle brackets before publishing.".into(),
+            ));
+        }
         let scope = artwork::scope(&state, key);
         let id = Uuid::new_v4();
         let slug = project
@@ -185,6 +199,7 @@ pub async fn reopen(
     }
     let mut draft = saved.clone();
     draft.approved = None;
+    crate::publishing::hydrate_one(&state, &mut draft)?;
     draft.updated_at = now();
     state.projects.save(&draft).map_err(repo_error)?;
     cleanup(&state, &saved);

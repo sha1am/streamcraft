@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2, Copy, Download, FolderOpen, Pencil } from 'lucide-react'
-import { api } from './api'
+import { api, studioRequest } from './api'
+import { heading, withTopic, publishingWarning } from './publishing'
 import { useArtwork } from './artwork'
 import { ArtworkStatus, CoverStudio } from './CoverStudio'
 import { canChooseFolder, destination, getFolder, hasPng, linkFolder, macPath, savePng } from './folder'
@@ -8,8 +9,10 @@ import type { Project } from './types'
 
 type Props = { project: Project; onSaved: (project: Project) => void }
 
-export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, children, index, notes }: Props & {
+export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, children, index, notes, onCopy, onRefresh, canGenerate }: Props & {
   onUpdate: (p: Project) => void; saved: boolean; onEdit: () => void
+  onCopy: (text: string, label: string) => Promise<void>
+  onRefresh: () => Promise<void>; canGenerate: boolean
   children: ReactNode; index: number; notes: boolean
 }) {
   const art = useArtwork(project, true)
@@ -18,11 +21,23 @@ export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, childre
   const [error, setError] = useState('')
   const { selectedTitle, description } = project.content
   const [ready, setReady] = useState(false)
-  const canAccept = saved && !pending && art.files && !art.error && (!art.useCover || ready)
-    && selectedTitle.trim() && description.trim()
+  const warning = publishingWarning(selectedTitle, description)
+  const identity = heading(project,index)
+  const canAccept = saved && !warning && !pending && art.files && !art.error && (ready || (!project.video && !art.useCover))
+    && selectedTitle.trim() && description.trim() && identity.topic.trim()
 
   function edit(field: 'selectedTitle' | 'description', value: string) {
     onUpdate({ ...project, content: { ...project.content, [field]: value } })
+  }
+
+  async function writeDescription() {
+    setPending(true)
+    setError('')
+    try {
+      const response = await studioRequest(project.id, 'description')
+      edit('description', (await response.json()).description)
+    } catch(e) { setError(e instanceof Error ? e.message : 'Description unavailable.') }
+    finally { setPending(false) }
   }
 
   async function accept() {
@@ -46,18 +61,38 @@ export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, childre
       <p>Adjust the copy and thumbnail here. Finalizing saves this version to your account.</p></div>
     <div className="review-layout">
       <div>
-        <label className="field-label" htmlFor="video-title">Title</label>
-        <textarea id="video-title" className="text-area" rows={2} disabled={pending}
-          value={selectedTitle} onChange={e=>edit('selectedTitle', e.target.value)} />
-        <label className="field-label field-spaced" htmlFor="video-description">Description</label>
+        {project.video && <>
+          <label className="field-label" htmlFor="video-topic">Video topic <span>Video {identity.number}</span></label>
+          <input className="text-input" disabled={pending} id="video-topic" value={identity.topic}
+            onChange={e=>onUpdate(withTopic(project,e.target.value))}/>
+        </>}
+        <div className="field-label field-spaced">YouTube title
+          <button className="text-button" onClick={()=>onCopy(selectedTitle,'Title')}><Copy size={13}/> Copy title</button>
+        </div>
+        {project.video ? <p className="video-title">{selectedTitle}</p> :
+          <textarea aria-label="Title" className="text-area" disabled={pending} value={selectedTitle} onChange={e=>edit('selectedTitle',e.target.value)}/>}
+        {warning && <p className="art-error" role="alert">{warning}</p>}
+        <details><summary>Session context · optional</summary>
+          <textarea aria-label="Session context" className="text-area" disabled={pending} value={project.brief.summary}
+            placeholder="Add what you plan to cover, in your own words."
+            onChange={e=>onUpdate({...project,brief:{...project.brief,summary:e.target.value}})}/>
+          <p className="art-note">{project.video?.automaticDescription ? 'The description updates when this saves.' : 'Use Regenerate to replace your edited description.'}</p>
+        </details>
+        <div className="field-label field-spaced"><label htmlFor="video-description">Description</label>
+          <button className="text-button" onClick={()=>onCopy(description,'Description')}><Copy size={13}/> Copy description</button>
+        </div>
         <textarea id="video-description" className="text-area" rows={7} disabled={pending}
           value={description} onChange={e=>edit('description', e.target.value)} />
+        <div className="art-actions">
+          <button className="text-button" disabled={!saved || pending} onClick={onRefresh}>Regenerate description</button>
+          {canGenerate && <button className="text-button" disabled={!saved || pending} onClick={writeDescription}>Draft with AI</button>}
+        </div>
       </div>
       <div ref={preview}>
         <div className="field-label">Thumbnail
           <button className="text-button" disabled={pending} onClick={onEdit}><Pencil size={14}/> Edit thumbnail</button>
         </div>
-        {!art.files || art.error ? <ArtworkStatus art={art}/> : art.useCover
+        {!art.files || art.error ? <ArtworkStatus art={art}/> : art.useCover || project.video
           ? <CoverStudio project={project} art={art} notes={notes} index={index} onReady={setReady}/> : children}
       </div>
     </div>

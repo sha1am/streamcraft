@@ -90,6 +90,8 @@ export async function downloadCard(canvas: HTMLCanvasElement, name: string, form
   const file = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Image export failed.')), 'image/' + format, 0.94)
   })
+  if (canvas.width < 1280 || canvas.width * 9 !== canvas.height * 16 || file.size >= 50_000_000 ||
+      !['image/png', 'image/jpeg'].includes(file.type)) throw new Error('Invalid thumbnail dimensions or file size.')
   const url = URL.createObjectURL(file)
   const link = document.createElement('a')
   link.download = (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'livestream') + '.' + format

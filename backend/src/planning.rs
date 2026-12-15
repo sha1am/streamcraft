@@ -1,7 +1,7 @@
 use crate::{
     book_ingest::{DetectedChapter, ParsedBook},
     limit_chars,
-    models::{BookEpisodePlan, BookSeries, Project},
+    models::BookSeries,
 };
 use regex::Regex;
 use uuid::Uuid;
@@ -132,9 +132,12 @@ pub fn arrange(series: &mut BookSeries, prompt: &str) -> Result<(), String> {
     let mut output = Vec::new();
     if intro {
         let mut first = series.episodes[0].clone();
-        if notes {
-            first.title = limit_chars(&format!("{} | Introduction", series.title), 140);
+        first.title = if notes {
+            "Introduction"
+        } else {
+            "Preface & Introduction"
         }
+        .into();
         output.push(first);
     }
     let boundary = |i: usize| match (total, size) {
@@ -174,54 +177,11 @@ pub fn arrange(series: &mut BookSeries, prompt: &str) -> Result<(), String> {
             };
             ep.id = Uuid::new_v4().to_string();
         }
-        if (text.contains("book title")
-            || text.contains("book name")
-            || text.contains("include the title"))
-            && !text.contains("no book")
-            && !text.contains("without the book")
-        {
-            let full = format!("{} | {}", ep.title, series.title);
-            if full.chars().count() <= 140 {
-                ep.title = full;
-            }
-        }
         output.push(ep);
     }
     series.prompt = prompt.to_string();
     series.episodes = output;
     Ok(())
-}
-
-pub fn customize(project: &mut Project, series: &BookSeries, episode: &BookEpisodePlan) {
-    let prompt = series.prompt.to_lowercase();
-    let concise = ["short", "brief", "concise", "simple", "one sentence"]
-        .iter()
-        .any(|w| prompt.contains(w));
-    let mut description = project.content.description.clone();
-    if episode.kind == "intro" && series.source_format != "Text" && concise {
-        description = format!("I’m introducing {} and reading the preface.", series.title);
-    } else if episode.kind == "intro" && series.source_format == "Text" {
-        description = format!(
-            "I’m introducing {} and the topics I’ll work through.",
-            series.title
-        );
-    } else if episode.kind == "chapter" {
-        let title = episode.title.split('|').next().unwrap_or_default().trim();
-        description = format!("I’m working through {title} in {}.", series.title);
-        if !concise && !episode.sections.is_empty() {
-            description.push('\n');
-            for section in episode.sections.iter().take(5) {
-                description.push_str(&format!("\n• {section}"));
-            }
-        }
-        if prompt.contains("example") && !prompt.contains("no examples") {
-            description.push_str("\nI’ll try the examples as I go.");
-        }
-        if prompt.contains("exercise") && !prompt.contains("no exercises") {
-            description.push_str("\nI’ll work through the exercises too.");
-        }
-    }
-    project.content.description = description;
 }
 
 #[cfg(test)]

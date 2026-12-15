@@ -64,7 +64,7 @@ export function PlaylistWorkspace({ playlist, open, onAdd, onDelete, onPlan, bus
         const plan = book?.episodes.find(e => e.projectId === item.id)
         return <li key={item.id}>
           <button className="entry-open" aria-label={'Open episode ' + title} onClick={() => open(item)}>
-            <span className="entry-number">{String(index + 1).padStart(2,'0')}</span>
+            <span className="entry-number">{String(item.video?.number ?? index + 1).padStart(2,'0')}</span>
             <span><strong>{title}</strong>{item.contentType === 'Livestream' && <span className={'video-status' + (item.approved ? ' finalized' : '')}>{item.approved ? 'Ready to copy' : 'Review'}</span>}<small>{plan?.sections?.join(' · ') || item.content.description || item.brief.summary || item.contentType}</small></span>
             <ChevronRight size={16}/>
           </button>

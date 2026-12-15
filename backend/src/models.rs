@@ -92,6 +92,8 @@ pub struct ApprovedVideo {
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     #[serde(default)]
+    pub video: Option<crate::publishing::Video>,
+    #[serde(default)]
     pub approved: Option<ApprovedVideo>,
     pub id: String,
     pub name: String,

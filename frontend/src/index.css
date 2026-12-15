@@ -806,3 +806,21 @@ code.copy-value { font-size: 12px; }
   .primary-nav .settings-nav span { display: none; }
   .cutout-grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
 }
+
+.design details { border-bottom: 1px solid var(--line); font-size: 12px; padding: 10px 0; }
+.design summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.design details[open] summary { margin-bottom: 12px; color: var(--accent); }
+.design .art-slider { grid-template-columns: 98px minmax(0,1fr) 26px; gap: 6px; }
+.design output { text-align: right; font: 11px var(--mono); }
+.design .inks { display: flex; gap: 25px; text-transform: capitalize; }
+.design input[type=color] { vertical-align: middle; width: 29px; border: 0; background: transparent; }
+.design > button, .design .text-area { margin-block: 8px; }
+.design .text-button { text-transform: capitalize; }
+.design input { accent-color: var(--accent); }
+.video-title { font: 650 16px/1.4 var(--sans-display); margin: 8px 0 16px; overflow-wrap: anywhere; }
+.review-layout details { margin: 12px 0; font-size: 12px; }
+.review-layout summary { cursor: pointer; }
+.review-layout details textarea { margin-top: 8px; }
+@media(min-width:901px) {
+  .photo-workspace .thumbnail-main-column { position: sticky; top: 24px; align-self: start; }
+}
