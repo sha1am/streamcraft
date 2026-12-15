@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { AccountSettings } from './AccountSettings'
+import { RefreshVideo } from './RefreshVideo'
 import { ReviewVideo, ReadyVideo } from './VideoReview'
 import { api } from './api'
 import { publishingWarning, withTopic } from './publishing'
@@ -78,6 +79,8 @@ function App() {
   const [section, setSection] = useState<WorkspaceSection>('brief')
   const [settings, setSettings] = useState<ProviderSettings | null>(null)
   const [loading, setLoading] = useState(true)
+  const [refreshId, setRefreshId] = useState<string | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
   const [showCreate, setShowCreate] = useState(false)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
   const [notice, setNotice] = useState<{ message: string; kind: 'error' | 'success' | 'info' } | null>(null)
@@ -109,6 +112,21 @@ function App() {
         if (!connected) return
         setProjects(loadedProjects)
         setSettings(loadedSettings)
+        // Resume an interrupted preview after loading a newer frontend bundle.
+        const url = new URL(window.location.href)
+        const id = url.searchParams.get('refreshVideo')
+        if (id) {
+          url.searchParams.delete('refreshVideo')
+          url.searchParams.delete('build')
+          window.history.replaceState(null, '', url)
+          const episode = loadedProjects.find(p => p.id === id && p.seriesParentId && p.contentType === 'Livestream')
+          if (episode) {
+            savedFingerprint.current = JSON.stringify(episode)
+            setActiveProject(episode)
+            setSection('review')
+            setRefreshId(episode.id)
+          }
+        }
       } catch (error) {
         if (connected) setNotice({ message: error instanceof Error ? error.message : 'Could not connect to the Streamcraft API.', kind: 'error' })
       } finally {
@@ -512,7 +530,8 @@ function App() {
       <main className="main-area">
         {notice && <div className={`notice notice-${notice.kind}`} role="status"><span>{notice.message}</span><button className="notice-close" onClick={() => setNotice(null)} aria-label="Dismiss message"><X size={15} /></button></div>}
         {loading ? <LoadingDashboard /> : activeProject ? (
-          <ProjectWorkspace key={activeProject.id}
+          <ProjectWorkspace key={activeProject.id + ':' + refreshKey}
+            onRefreshVideo={setRefreshId}
             project={activeProject}
             playlist={activePlaylist}
             onAddEpisode={name => void createProject(name, activeProject.contentType, activeProject.id)}
@@ -563,6 +582,14 @@ function App() {
           />
         )}
       </main>
+      {refreshId && <RefreshVideo id={refreshId} notes={activePlaylist?.root.bookSeries?.sourceFormat === 'Text'}
+        onClose={() => setRefreshId(null)} onApply={draft => {
+          setRefreshId(null)
+          setRefreshKey(key => key + 1)
+          onSaved(draft)
+          openProject(draft, 'review')
+          setNotice({ message: 'Refreshed this video. Review the draft before finalizing.', kind: 'success' })
+        }}/>}
       {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type) => void createProject(name, type)} onUploadBook={uploadBook} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
     </div>
   )
@@ -712,7 +739,8 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
   )
 }
 
-function ProjectWorkspace({ project, onSaved, playlist, onAddEpisode, onDeleteEpisode, section, saveStatus, busy, settings, onSection, onBack, onRename, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onCopy, onExport, onDownloadThumbnail, onSettings, allProjects, onCreateEpisodes, onOpenEpisode }: {
+function ProjectWorkspace({ project, onRefreshVideo, onSaved, playlist, onAddEpisode, onDeleteEpisode, section, saveStatus, busy, settings, onSection, onBack, onRename, onUpdate, onAction, onGenerateImage, onSelectVersion, onDeleteVersion, onCopy, onExport, onDownloadThumbnail, onSettings, allProjects, onCreateEpisodes, onOpenEpisode }: {
+  onRefreshVideo: (id: string) => void
   onSaved: (saved: Project) => void; playlist?: Playlist; onAddEpisode: (name: string) => void; onDeleteEpisode: (project: Project) => void
   project: Project; section: WorkspaceSection; saveStatus: SaveStatus; busy: string; settings: ProviderSettings | null
   allProjects: Project[]; onCreateEpisodes: () => Promise<void>; onOpenEpisode: (project: Project, section?: WorkspaceSection) => void
@@ -731,10 +759,16 @@ function ProjectWorkspace({ project, onSaved, playlist, onAddEpisode, onDeleteEp
   return (
     <div className="page workspace-page">
       <div className="workspace-breadcrumb"><button onClick={onBack}><ArrowLeft size={15} /> Projects</button>{parent && <><ChevronRight size={14}/><button className="back-playlist" onClick={() => onOpenEpisode(parent)} title={parent.name}>{parent.name}</button></>}<ChevronRight size={14} /><span>{displayName}</span><span className={`save-state save-${saveStatus}`}>{saveStatus === 'saved' ? <><CheckCircle2 size={13} /> Saved</> : saveStatus === 'saving' ? <><LoaderCircle size={13} className="spin" /> Saving</> : <><CircleHelp size={13} /> Save error</>}</span></div>
-      <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{isPlaylist ? (playlist?.label ?? project.contentType).toUpperCase() + ' PLAYLIST' : project.contentType.toUpperCase() + ' EPISODE'}</div><h1>{displayName} {!project.approved && <button className="inline-icon-button" onClick={onRename} aria-label={isPlaylist ? "Rename playlist" : "Rename episode"}><Pencil size={16} /></button>}</h1></div>{!isPlaylist && !project.approved && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}</header>
+      <header className="workspace-header"><div className="workspace-title-group"><div className="eyebrow">{isPlaylist ? (playlist?.label ?? project.contentType).toUpperCase() + ' PLAYLIST' : project.contentType.toUpperCase() + ' EPISODE'}</div><h1>{displayName} {!project.approved && <button className="inline-icon-button" onClick={onRename} aria-label={isPlaylist ? "Rename playlist" : "Rename episode"}><Pencil size={16} /></button>}</h1></div>
+        <div className="video-actions">
+          {reviewable && <button className="button button-secondary" disabled={saveStatus !== 'saved' || Boolean(busy)}
+            onClick={() => onRefreshVideo(project.id)}><RefreshCw size={16}/> Refresh video</button>}
+          {!isPlaylist && !project.approved && <button className="button button-secondary header-export" onClick={() => onSection('export')}><ArrowDownToLine size={16} /> Export</button>}
+        </div>
+      </header>
       {parent && playlist && <EpisodeNavigation playlist={playlist} project={project} open={onOpenEpisode} section={section} />}
       {showPlan && Boolean(playlist?.items.length) && <button className="text-button" onClick={() => setPlanning(false)}><ArrowLeft size={15}/> Back to playlist</button>}
-      {isPlaylist && playlist && !showPlan ? <PlaylistWorkspace playlist={playlist} open={onOpenEpisode} busy={Boolean(busy)} onPlan={() => setPlanning(true)} onAdd={onAddEpisode} onDelete={onDeleteEpisode} /> :
+      {isPlaylist && playlist && !showPlan ? <PlaylistWorkspace playlist={playlist} open={onOpenEpisode} onRefreshVideo={onRefreshVideo} busy={Boolean(busy) || saveStatus !== 'saved'} onPlan={() => setPlanning(true)} onAdd={onAddEpisode} onDelete={onDeleteEpisode} /> :
         project.approved ? <ReadyVideo project={project} onSaved={onSaved} onCopy={onCopy} /> :
         project.bookSeries ? <BookSeriesWorkspace key={project.id} project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
         <nav className="workflow-nav" aria-label="Project workflow">

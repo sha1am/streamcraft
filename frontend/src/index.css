@@ -824,3 +824,14 @@ code.copy-value { font-size: 12px; }
 @media(min-width:901px) {
   .photo-workspace .thumbnail-main-column { position: sticky; top: 24px; align-self: start; }
 }
+
+.video-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+.refresh-preview { width: min(980px, calc(100% - 28px)); margin: auto; color: var(--text); }
+.refresh-preview::backdrop { background: #080907d9; backdrop-filter: blur(4px); }
+.refresh-preview .review-layout { margin-top: 18px; }
+.refresh-preview .modal-actions { flex-wrap: wrap; }
+@media (max-width: 660px) {
+  .workspace-header { flex-wrap: wrap; }
+  .refresh-preview { padding: 16px; }
+  .refresh-preview .export-download-actions { flex-wrap: wrap; }
+}

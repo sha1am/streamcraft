@@ -10,6 +10,9 @@ import { downloadCard } from './titleCard'
 import type { Project } from './types'
 import { accept, maxPhotos, type Artwork } from './artwork'
 
+// Keep shared cover and background assets cached across episodes within a build.
+const build = encodeURIComponent(new URL(import.meta.url).pathname)
+
 export function ArtworkStatus({ art }: { art: Artwork }) {
   if (art.error) return <div className="art-error" role="alert">{art.error} <button className="text-button" onClick={art.reload}>Reload artwork</button></div>
   if (!art.files) return <p className="art-note" role="status">Loading artwork…</p>
@@ -40,11 +43,11 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   const sourcePhoto = cards ? undefined : photos[active]
   const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
   const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
-  const source = cards || design.hideBook ? null : files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover' : null
+  const source = cards || design.hideBook ? null : files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover?v=' + build : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
   const palette = theme < 0 ? themeFor(design.instructions || project.video?.instructions || '') : theme
-  const backdrop = art.backgroundUrl || (palette === 2 ? '/studio-teal.png' : null)
+  const backdrop = art.backgroundUrl || (palette === 2 ? '/studio-teal.png?v=' + build : null)
   const ready = !loading && (!sourcePhoto || selected !== null) && background?.source === backdrop
   useEffect(() => {
     let current = true

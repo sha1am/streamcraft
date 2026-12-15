@@ -39,6 +39,10 @@ export const api = {
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not save approval.')
     return response.json()
   },
+  refreshVideo: (id: string, apply?: string) =>
+    request<{ project: Project; token: string; approved: boolean }>('/projects/' + id + '/refresh', {
+      method: 'POST', body: JSON.stringify({ apply }),
+    }),
   reopen: (id: string) => request<Project>('/projects/' + id + '/approval', { method: 'DELETE' }),
   previewSeries: (id: string) =>
     request<NonNullable<Project['bookSeries']>>(`/projects/${id}/series/preview`, { method: 'POST' }),

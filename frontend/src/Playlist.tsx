@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Download, Image as ImageIcon, Layers3, Plus, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Download, Image as ImageIcon, Layers3, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import type { Project, WorkspaceSection } from './types'
 import { episodeTitle, matchesEpisode, type Playlist } from './playlists'
 
@@ -21,9 +21,9 @@ export function EpisodeNavigation({ playlist, project, section, open }: {
   </nav>
 }
 
-export function PlaylistWorkspace({ playlist, open, onAdd, onDelete, onPlan, busy }: {
+export function PlaylistWorkspace({ playlist, open, onRefreshVideo, onAdd, onDelete, onPlan, busy }: {
   playlist: Playlist; open: Open; onAdd: (name: string) => void; onDelete: (episode: Project) => void
-  onPlan: () => void; busy: boolean
+  onPlan: () => void; busy: boolean; onRefreshVideo: (id: string) => void
 }) {
   const { root, items } = playlist
   const book = root.bookSeries
@@ -69,6 +69,8 @@ export function PlaylistWorkspace({ playlist, open, onAdd, onDelete, onPlan, bus
             <ChevronRight size={16}/>
           </button>
           <div className="row-actions">
+            {item.contentType === 'Livestream' && <button className="icon-button" disabled={busy}
+              aria-label={'Refresh video ' + title} title="Refresh video" onClick={() => onRefreshVideo(item.id)}><RefreshCw size={16}/></button>}
             {!item.approved && <><button className="icon-button" aria-label={'Thumbnail for ' + title} title="Thumbnail studio" onClick={() => open(item,'thumbnail')}><ImageIcon size={16}/></button>
             <button className="icon-button" aria-label={'Export ' + title} title="Export" onClick={() => open(item,'export')}><Download size={16}/></button></>}
             <button className="icon-button danger-icon" aria-label={'Delete episode ' + title} title="Delete episode" onClick={() => onDelete(item)}><Trash2 size={15}/></button>

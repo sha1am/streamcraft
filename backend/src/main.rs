@@ -4,6 +4,7 @@ mod book_ingest;
 mod livestream;
 mod planning;
 mod publishing;
+mod refresh;
 mod studio;
 use livestream::Reading;
 mod models;
@@ -75,7 +76,7 @@ struct ProviderSettings {
     access_control_enabled: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiError {
     error: String,
@@ -1161,6 +1162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(studio::generate).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/artwork/{key}/account", post(artwork::use_for_account))
+        .route("/api/projects/{id}/refresh", post(refresh::video))
         .route(
             "/api/projects/{id}/approval",
             get(approval::image)
