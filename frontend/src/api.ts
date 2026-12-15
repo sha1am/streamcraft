@@ -15,6 +15,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
+export function bookCoverUrl(id: string, embedded = false) {
+  return API_BASE + '/projects/' + id + '/series/cover?embedded=' + embedded
+}
+
 export const api = {
   health: () => request<{ ok: boolean }>('/health'),
   settings: () => request<ProviderSettings>('/settings'),

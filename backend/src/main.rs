@@ -1,6 +1,7 @@
 mod approval;
 mod artwork;
 mod book_ingest;
+mod covers;
 mod livestream;
 mod planning;
 mod publishing;
@@ -474,6 +475,7 @@ fn plan_series(
         source_text: None,
         title: parsed.title,
         author: parsed.author,
+        isbn: parsed.isbn,
         source_filename: display_filename,
         source_format: parsed.source_format.into(),
         source_asset_key,
@@ -723,6 +725,7 @@ async fn update_project(
         series.source_asset_key = source.source_asset_key;
         series.source_format = source.source_format;
         series.source_filename = source.source_filename;
+        series.isbn = source.isbn.or(series.isbn.take());
         series.source_text = source.source_text;
     }
     state.projects.save(&project).map_err(repo_error)?;
@@ -861,30 +864,53 @@ fn asset_key(reference: &str) -> Option<String> {
     valid_local_key(key).then(|| key.to_owned())
 }
 
+#[derive(Deserialize)]
+struct CoverOptions {
+    #[serde(default)]
+    embedded: bool,
+}
+
 async fn get_book_cover(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(options): axum::extract::Query<CoverOptions>,
 ) -> Result<Response, ApiError> {
-    let (bytes, mime) = tokio::task::spawn_blocking(move || {
+    let (bytes, mime, origin) = tokio::task::spawn_blocking(move || {
         let series = require_project(&state, &id)?
             .book_series
             .ok_or_else(|| ApiError {
                 error: "No source book for this project.".into(),
             })?;
+        if !options.embedded
+            && let Some(cover) = covers::online(&series)
+        {
+            return Ok((cover, "image/jpeg", "openlibrary"));
+        }
         let source = state
             .asset_storage
             .load_book(&series.source_asset_key)
             .map_err(repo_error)?;
-        book_ingest::book_cover(&source, &series.source_format).map_err(|error| ApiError { error })
+        book_ingest::book_cover(&source, &series.source_format)
+            .map(|(bytes, mime)| (bytes, mime, "embedded"))
+            .map_err(|error| ApiError { error })
     })
     .await
     .map_err(|_| ApiError {
         error: "Could not extract the book cover.".into(),
     })??;
+    let cache = if options.embedded || origin == "openlibrary" {
+        "private, max-age=86400"
+    } else {
+        "private, max-age=300"
+    };
     Ok((
         [
             (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "private, max-age=86400"),
+            (header::CACHE_CONTROL, cache),
+            (
+                axum::http::HeaderName::from_static("x-streamcraft-cover"),
+                origin,
+            ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         bytes,

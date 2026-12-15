@@ -1,7 +1,7 @@
 import { fitTopic, type Heading } from './publishing.ts'
 
 export const defaults = {
-  bookHeight: 330, bookX: 237, bookY: 220, hideBook: false,
+  bookHeight: 330, bookX: 237, bookY: 220, hideBook: false, embeddedCover: false,
   playlistSize: 34, numberSize: 145, topicSize: 64,
   textX: 64, textY: 480, align: 'left' as 'left'|'center'|'right',
   text: '#ffffff', accent: '', rule: 6, divider: 5,

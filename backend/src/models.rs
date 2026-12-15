@@ -74,6 +74,8 @@ pub struct BookSeries {
     pub source_text: Option<String>,
     pub title: String,
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isbn: Option<String>,
     pub source_filename: String,
     pub source_format: String,
     pub source_asset_key: String,

@@ -3,6 +3,7 @@ import "@fontsource-variable/montserrat"
 import { useEffect, useRef, useState } from 'react'
 import { Download, ImagePlus, RotateCcw } from 'lucide-react'
 import { drawCoverCard, naturalFrame, portraitImage, readImage, type Portrait } from './coverCard'
+import { bookCoverUrl } from './api'
 import { heading } from './publishing'
 import { defaults, loadType, themeFor } from './composition'
 import { DesignControls } from './DesignControls'
@@ -10,8 +11,22 @@ import { downloadCard } from './titleCard'
 import type { Project } from './types'
 import { accept, maxPhotos, type Artwork } from './artwork'
 
-// Keep shared cover and background assets cached across episodes within a build.
+// Keep the shared background cached across episodes within a build.
 const build = encodeURIComponent(new URL(import.meta.url).pathname)
+
+async function loadCover(source: string | null, fallback: string | null) {
+  if (!source) return { source, image: null, online: false }
+  try {
+    const response = await fetch(source)
+    if (!response.ok) throw new Error('Cover unavailable')
+    const image = await readImage(await response.blob())
+    return { source, image, online: response.headers.get('x-streamcraft-cover') === 'openlibrary' }
+  } catch {
+    // Also handle a remote JPEG that passed header checks but failed to decode.
+    const image = fallback ? await readImage(fallback).catch(() => null) : null
+    return { source, image, online: false }
+  }
+}
 
 export function ArtworkStatus({ art }: { art: Artwork }) {
   if (art.error) return <div className="art-error" role="alert">{art.error} <button className="text-button" onClick={art.reload}>Reload artwork</button></div>
@@ -32,7 +47,7 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   const [background, setBackground] = useState<{ source: string | null; image: HTMLImageElement | null }>()
   const canvas = useRef<HTMLCanvasElement>(null)
   const [portrait, setPortrait] = useState<{ source: string; value: Portrait } | null>(null)
-  const [loaded, setLoaded] = useState<{ source: string | null; image: HTMLImageElement | null }>()
+  const [loaded, setLoaded] = useState<Awaited<ReturnType<typeof loadCover>>>()
   const [error, setError] = useState('')
   const { frame, theme, pose } = settings
   const photos = files?.photos ?? []
@@ -43,7 +58,10 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   const sourcePhoto = cards ? undefined : photos[active]
   const portraitUrl = sourcePhoto && art.photoUrl(sourcePhoto)
   const selected = portrait && portrait.source === portraitUrl ? portrait.value : null
-  const source = cards || design.hideBook ? null : files?.cover ? art.photoUrl(files.cover) : !notes && project.seriesEpisodeId && project.seriesParentId ? '/api/projects/' + project.seriesParentId + '/series/cover?v=' + build : null
+  const bookId = !notes && project.seriesEpisodeId ? project.seriesParentId : null
+  const source = cards || design.hideBook ? null : files?.cover ? art.photoUrl(files.cover)
+    : bookId ? bookCoverUrl(bookId, design.embeddedCover) : null
+  const fallback = bookId && source && !files?.cover && !design.embeddedCover ? bookCoverUrl(bookId, true) : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
   const palette = theme < 0 ? themeFor(design.instructions || project.video?.instructions || '') : theme
@@ -60,13 +78,11 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
 
   useEffect(() => {
     let current = true
-    const book = source ? readImage(source).catch(() => null) : Promise.resolve(null)
-    book.then(image => {
-      if (!current) return
-      setLoaded({ source, image })
+    void loadCover(source, fallback).then(result => {
+      if (current) setLoaded(result)
     })
     return () => { current = false }
-  }, [source])
+  }, [source, fallback])
 
   // Only the selected portrait needs a full-resolution decode for the canvas.
   useEffect(() => {
@@ -120,6 +136,9 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('png')}><Download size={15} />Download PNG</button>
         <button className="button button-secondary" disabled={!ready} onClick={() => void download('jpeg')}><Download size={15} />Download JPEG</button>
       </div>
+      {bookId && source && !loading && cover && !files?.cover &&
+        <p className="art-note">{loaded?.online ? <>Cover from <a href="https://openlibrary.org/" target="_blank" rel="noreferrer">Open Library</a></>
+          : design.embeddedCover ? 'Cover from your uploaded book' : 'Online cover unavailable. Using your uploaded book.'}</p>}
       {source && !loading && !cover && !notes && project.seriesEpisodeId && <p className="art-note">Couldn’t read the cover. Choose an image in Thumbnail studio.</p>}
       {art.backgroundUrl && ready && !background.image && <p role="alert" className="art-error">The background could not load. Showing a fallback.</p>}
       {error && <p className="art-error" role="alert">{error}</p>}
@@ -178,8 +197,14 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
         {['Auto', 'Gold', 'Peach', 'Teal & lime'].map((name, index) => <button key={name} className="text-button" aria-pressed={theme === index - 1} onClick={() => adjust({ theme: index - 1 })}>{name}</button>)}
       </div>
       {!cards && <><div className="eyebrow">BOOK COVER / REFERENCE</div>
+      {bookId && !files?.cover && <div className="art-actions">
+        <button className="text-button" aria-pressed={!design.embeddedCover}
+          onClick={() => adjust({ design: { ...design, embeddedCover: false } })}>Online cover</button>
+        <button className="text-button" aria-pressed={design.embeddedCover}
+          onClick={() => adjust({ design: { ...design, embeddedCover: true } })}>From book</button>
+      </div>}
       {input('cover', cover ? 'Change cover' : 'Choose cover')}
-      {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{project.seriesEpisodeId ? 'Restore original cover' : 'Remove cover'}</button>}
+      {files?.cover && <button className="text-button" onClick={() => void changeFiles('cover', [])}>{bookId ? 'Remove custom cover' : 'Remove cover'}</button>}
       </>}
       <p>{art.authenticated ? 'Photos and selections are private to your account.' : 'Photos are stored on this local server.'} {art.shared ? 'Auto uses your account cutouts.' : 'Active photos apply to the playlist.'} Pins, colors and framing apply to this stream.</p>
     </fieldset>}

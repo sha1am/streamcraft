@@ -65,6 +65,7 @@ pub fn notes(text: &str, filename: &str) -> Result<ParsedBook, String> {
         })
         .collect();
     Ok(ParsedBook {
+        isbn: None,
         title,
         author: String::new(),
         source_format: "Text".into(),

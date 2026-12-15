@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Download, Image as ImageIcon, Layers3, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { bookCoverUrl } from './api'
 import type { Project, WorkspaceSection } from './types'
 import { episodeTitle, matchesEpisode, type Playlist } from './playlists'
 
@@ -38,7 +39,7 @@ export function PlaylistWorkspace({ playlist, open, onRefreshVideo, onAdd, onDel
   }
   return <section className="playlist-workspace">
     <div className="playlist-summary">
-      {book && book.sourceFormat !== "Text" && !coverFailed ? <img src={'/api/projects/' + root.id + '/series/cover'} alt="" onError={() => setCoverFailed(true)} /> :
+      {book && book.sourceFormat !== "Text" && !coverFailed ? <img src={bookCoverUrl(root.id)} alt="" onError={() => setCoverFailed(true)} /> :
         <span className="playlist-icon">{book ? <BookOpen /> : <Layers3 />}</span>}
       <div>
         <div className="eyebrow">{book ? 'READING ORDER' : 'PLAYLIST'}</div>

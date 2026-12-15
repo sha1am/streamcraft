@@ -10,6 +10,7 @@ const MAX_UNCOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
 pub struct ParsedBook {
     pub title: String,
     pub author: String,
+    pub isbn: Option<String>,
     pub source_format: &'static str,
     pub intro_excerpt: String,
     pub chapters: Vec<DetectedChapter>,
@@ -23,13 +24,13 @@ pub struct DetectedChapter {
 }
 
 pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<ParsedBook, String> {
-    let (title, author, pages, toc, source_format) = match extension {
+    let (title, author, identifier, pages, toc, source_format) = match extension {
         "pdf" => {
             if !bytes.starts_with(b"%PDF-") {
                 return Err("This file does not have a valid PDF header.".into());
             }
             let pages = extract_pdf_pages(bytes)?;
-            (String::new(), String::new(), pages, Vec::new(), "PDF")
+            (String::new(), String::new(), None, pages, Vec::new(), "PDF")
         }
         "epub" => {
             validate_epub_archive(bytes)?;
@@ -46,6 +47,7 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
             (
                 epub.metadata.title.unwrap_or_default(),
                 epub.metadata.author.unwrap_or_default(),
+                epub.metadata.identifier,
                 pages,
                 toc,
                 "EPUB",
@@ -78,7 +80,20 @@ pub fn parse_book(bytes: &[u8], filename: &str, extension: &str) -> Result<Parse
     });
     let intro_excerpt = excerpt(preface.unwrap_or(&text), 0, 900);
 
+    let isbn = identifier
+        .as_deref()
+        .and_then(crate::covers::isbn)
+        .or_else(|| {
+            pages
+                .iter()
+                .take(12)
+                .flat_map(|p| p.lines())
+                .filter(|line| line.to_ascii_lowercase().contains("isbn"))
+                .find_map(crate::covers::isbn)
+        })
+        .or_else(|| crate::covers::isbn(filename));
     Ok(ParsedBook {
+        isbn,
         title,
         author: nonempty(author).unwrap_or_default(),
         source_format,

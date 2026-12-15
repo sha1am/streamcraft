@@ -33,7 +33,7 @@ import {
 import { AccountSettings } from './AccountSettings'
 import { RefreshVideo } from './RefreshVideo'
 import { ReviewVideo, ReadyVideo } from './VideoReview'
-import { api } from './api'
+import { api, bookCoverUrl } from './api'
 import { publishingWarning, withTopic } from './publishing'
 import { EpisodeNavigation, PlaylistWorkspace } from './Playlist'
 import { groupPlaylists, matchesEpisode, type Playlist } from './playlists'
@@ -649,7 +649,7 @@ function ProjectsPage({ projects, search, onSearch, onCreate, onOpen, onRename, 
 function PlaylistCover({ project }: { project: Project }) {
   const [failed, setFailed] = useState(false)
   return failed || project.bookSeries?.sourceFormat === 'Text' ? <ProjectMark type={project.contentType} /> :
-    <img className="playlist-cover" src={'/api/projects/' + project.id + '/series/cover'} alt="" onError={() => setFailed(true)} />
+    <img className="playlist-cover" src={bookCoverUrl(project.id)} alt="" onError={() => setFailed(true)} />
 }
 
 function ProjectList({ featured, projects, onOpen, onRename, onDuplicate, onDelete }: {
