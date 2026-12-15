@@ -208,8 +208,10 @@ pub fn hydrate(items: &mut [Project]) {
         // another draft is removed, so no two videos get the same identifier.
         let frozen: std::collections::HashSet<_> = children
             .iter()
-            .filter(|child| child.approved.is_some())
-            .filter_map(|child| child.video.as_ref().map(|v| v.number))
+            .enumerate()
+            .filter(|(_, child)| child.approved.is_some())
+            // Approvals saved before structured titles still occupy a playlist slot.
+            .map(|(index, child)| child.video.as_ref().map_or(index + 1, |v| v.number))
             .collect();
         let mut next = 1;
         for child in children {
@@ -265,6 +267,46 @@ pub fn hydrate_one(state: &AppState, p: &mut Project) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_approval_reserves_its_position_and_keeps_the_frozen_copy() {
+        let playlist = Project {
+            id: "playlist".into(),
+            name: "C".into(),
+            is_playlist: true,
+            ..Default::default()
+        };
+        let child = |id: &str, topic: &str| Project {
+            id: id.into(),
+            name: topic.into(),
+            content_type: "Livestream".into(),
+            series_parent_id: Some(playlist.id.clone()),
+            brief: crate::models::Brief {
+                topic: topic.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut first = child("a", "C | Preface and Intro");
+        first.content.selected_title = "C | 01 – Preface & Introduction".into();
+        first.content.description = "My custom copy".into();
+        first.approved = Some(crate::models::ApprovedVideo {
+            id: "frozen".into(),
+            filename: "original.png".into(),
+            approved_at: 1,
+        });
+        let before = serde_json::to_value(&first).unwrap();
+        let mut items = vec![
+            child("b", "Chapter 1"),
+            first,
+            child("c", "Chapter 2"),
+            playlist,
+        ];
+        hydrate(&mut items);
+        assert_eq!(serde_json::to_value(&items[1]).unwrap(), before);
+        assert_eq!(items[0].content.selected_title, "C | 02 – Chapter 1");
+        assert_eq!(items[2].content.selected_title, "C | 03 – Chapter 2");
+    }
+
     #[test]
     fn title_preserves_every_character_and_does_not_cap_numbers() {
         assert_eq!(
