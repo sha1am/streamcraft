@@ -45,6 +45,20 @@ pub fn isbn(text: &str) -> Option<String> {
 }
 
 #[derive(Deserialize)]
+struct Edition {
+    covers: Vec<i64>,
+}
+
+fn edition_cover(metadata: &[u8]) -> Option<u64> {
+    let edition: Edition = serde_json::from_slice(metadata).ok()?;
+    edition
+        .covers
+        .into_iter()
+        .find(|id| *id > 0)
+        .map(|id| id as u64)
+}
+
+#[derive(Deserialize)]
 struct Results {
     docs: Vec<Book>,
 }
@@ -141,7 +155,16 @@ impl Lookup {
             .build()
             .ok()?;
         let key = match self {
-            Self::Isbn(n) => format!("isbn/{n}"),
+            Self::Isbn(n) => {
+                // The covers ISBN shortcut can point to an outdated back scan.
+                // Resolve the edition record's current front cover instead.
+                let response = client
+                    .get(format!("https://openlibrary.org/isbn/{n}.json"))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .ok()?;
+                edition_cover(&read(response, 256 * 1024)?)?
+            }
             Self::Work(title, author) => {
                 let query = format!("{title} {author}");
                 let response = client
@@ -155,12 +178,12 @@ impl Lookup {
                     .send()
                     .ok()?;
                 let results = serde_json::from_slice(&read(response, 128 * 1024)?).ok()?;
-                format!("id/{}", match_cover(results, title, author)?)
+                match_cover(results, title, author)?
             }
         };
         let image = client
             .get(format!(
-                "https://covers.openlibrary.org/b/{key}-L.jpg?default=false"
+                "https://covers.openlibrary.org/b/id/{key}-L.jpg?default=false"
             ))
             .send()
             .ok()?;
@@ -209,6 +232,15 @@ pub fn online(book: &BookSeries) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uses_the_edition_front_cover_and_ignores_placeholders() {
+        assert_eq!(
+            edition_cover(br#"{"covers":[15200460,9888903]}"#),
+            Some(15200460)
+        );
+        assert_eq!(edition_cover(br#"{"covers":[-1,0]}"#), None);
+        assert_eq!(edition_cover(br#"{}"#), None);
+    }
     #[test]
     fn detects_checksummed_isbns_in_metadata_or_legacy_filenames() {
         assert_eq!(

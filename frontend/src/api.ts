@@ -16,7 +16,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function bookCoverUrl(id: string, embedded = false) {
-  return API_BASE + '/projects/' + id + '/series/cover?embedded=' + embedded
+  return API_BASE + '/projects/' + id + '/series/cover?v=2&embedded=' + embedded
 }
 
 export const api = {

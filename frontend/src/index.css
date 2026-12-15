@@ -835,3 +835,5 @@ code.copy-value { font-size: 12px; }
   .refresh-preview { padding: 16px; }
   .refresh-preview .export-download-actions { flex-wrap: wrap; }
 }
+
+.art-note a { color: var(--accent); text-decoration: underline; }
