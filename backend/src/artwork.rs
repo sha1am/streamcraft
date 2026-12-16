@@ -92,7 +92,7 @@ impl Library {
             })
             && self.streams.values().all(|s| {
                 (-2..24).contains(&s.pose)
-                    && (-1..=2).contains(&s.theme)
+                    && (-1..=5).contains(&s.theme)
                     && s.design
                         .as_ref()
                         .is_none_or(|d| d.is_object() && d.to_string().len() < 4096)

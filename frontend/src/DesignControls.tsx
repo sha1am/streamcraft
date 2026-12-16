@@ -68,7 +68,7 @@ export function DesignControls({ art, design, palette, project, canGenerate }: {
     <button className="text-button" onClick={()=>art.adjust({design:defaults,theme:-1})}>Reset layout</button>
     <div className="eyebrow">BACKGROUND</div>
     <textarea className="text-area" aria-label="Creative instructions" value={design.instructions} maxLength={1200}
-      placeholder="Try teal, blue or purple in Auto" onChange={e=>change({instructions:e.target.value})}/>
+      placeholder={project.thumbnailTheme && project.thumbnailTheme !== 'auto' ? 'Optional background instructions' : 'Try teal, blue or purple in Auto'} onChange={e=>change({instructions:e.target.value})}/>
     {canGenerate && <button className="button button-secondary" disabled={busy || art.saving} onClick={generate}>
       {busy ? 'Generating…' : 'Generate AI background'}</button>}
     {error && <p role="alert">{error}</p>}

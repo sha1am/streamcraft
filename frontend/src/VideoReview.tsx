@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2, Copy, Download, FolderOpen, Pencil } from 'lucide-react'
 import { api, studioRequest } from './api'
-import { heading, withTopic, publishingWarning } from './publishing'
+import { heading, withTopic, publishingWarning, copyReview } from './publishing'
 import { useArtwork } from './artwork'
 import { ArtworkStatus, CoverStudio } from './CoverStudio'
 import { canChooseFolder, destination, getFolder, hasPng, linkFolder, macPath, savePng } from './folder'
@@ -22,6 +22,7 @@ export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, childre
   const { selectedTitle, description } = project.content
   const [ready, setReady] = useState(false)
   const warning = publishingWarning(selectedTitle, description)
+  const review = copyReview(selectedTitle, description)
   const identity = heading(project,index)
   const canAccept = saved && !warning && !pending && art.files && !art.error && (ready || (!project.video && !art.useCover))
     && selectedTitle.trim() && description.trim() && identity.topic.trim()
@@ -63,7 +64,7 @@ export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, childre
       <div>
         {project.video && <>
           <label className="field-label" htmlFor="video-topic">Video topic <span>Video {identity.number}</span></label>
-          <input className="text-input" disabled={pending} id="video-topic" value={identity.topic}
+          <input className="text-input" disabled={pending} id="video-topic" value={project.brief.topic}
             onChange={e=>onUpdate(withTopic(project,e.target.value))}/>
         </>}
         <div className="field-label field-spaced">YouTube title
@@ -71,6 +72,7 @@ export function ReviewVideo({ project, onSaved, onUpdate, saved, onEdit, childre
         </div>
         {project.video ? <p className="video-title">{selectedTitle}</p> :
           <textarea aria-label="Title" className="text-area" disabled={pending} value={selectedTitle} onChange={e=>edit('selectedTitle',e.target.value)}/>}
+        {review && <p className="art-note" role="status">{review}</p>}
         {warning && <p className="art-error" role="alert">{warning}</p>}
         <details><summary>Session context · optional</summary>
           <textarea aria-label="Session context" className="text-area" disabled={pending} value={project.brief.summary}

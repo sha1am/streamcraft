@@ -9,12 +9,24 @@ export const defaults = {
   instructions: '',
 }
 export type Design = typeof defaults
+// Keep the first three indices stable for existing per-video artwork settings.
+export const themeNames = ['blue', 'purple', 'teal', 'coral', 'forest', 'amber'] as const
+export type ThumbnailTheme = 'auto' | typeof themeNames[number]
 export const schemes = [
   ['#0c1330', '#3651af', '#ffdb4d'],
   ['#1a102c', '#883989', '#ffad62'],
   ['#032128', '#07877d', '#deff5c'],
+  ['#2a0a22', '#c53251', '#ffd697'],
+  ['#041f1e', '#167343', '#bcffd0'],
+  ['#261124', '#bc5214', '#ffe576'],
 ]
-export function themeFor(instructions: string) {
+export function themeFor(instructions: string, projectTheme: ThumbnailTheme = 'auto', override = -1) {
+  if (schemes[override]) return override
+  const selected = themeNames.findIndex(name => name === projectTheme)
+  if (selected >= 0) return selected
+  if (/coral|crimson/i.test(instructions)) return 3
+  if (/forest|emerald/i.test(instructions)) return 4
+  if (/amber|orange/i.test(instructions)) return 5
   if (/blue|navy|gold/i.test(instructions)) return 0
   if (/purple|violet|peach/i.test(instructions)) return 1
   return 2

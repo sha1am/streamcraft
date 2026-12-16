@@ -149,7 +149,7 @@ pub fn package(project: &Project, topic: &str, reading: Option<&Reading>) -> Con
     ContentPackage {
         title_ideas: titles(&title, reading, points, summary),
         selected_title: title,
-        description,
+        description: crate::publishing::clean_description(&description),
         pinned_comment: String::new(),
         agenda_or_chapters: agenda,
         tags,

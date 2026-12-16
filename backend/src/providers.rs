@@ -415,12 +415,11 @@ pub(crate) fn timestamp() -> i64 {
 
 fn clean_topic(project: &Project) -> String {
     let topic = project.brief.topic.trim();
-    if topic.is_empty() {
-        project.name.trim()
+    crate::publishing::clean_topic(if topic.is_empty() {
+        &project.name
     } else {
         topic
-    }
-    .to_owned()
+    })
 }
 
 pub(crate) fn short_label(topic: &str) -> String {
@@ -492,7 +491,7 @@ impl TextGenerationProvider for DevelopmentTextProvider {
         ContentPackage {
             selected_title: title_ideas[0].clone(),
             title_ideas,
-            description,
+            description: crate::publishing::clean_description(&description),
             pinned_comment: format!(
                 "What is the one thing you still want to know about {topic}? Leave it below and I'll pick a few for the next discussion."
             ),

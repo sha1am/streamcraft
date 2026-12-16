@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Download, Image as ImageIcon, Layers3, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import type { ThumbnailTheme } from './composition'
+import { ThemePicker } from './ThemePicker'
 import { bookCoverUrl } from './api'
 import type { Project, WorkspaceSection } from './types'
 import { episodeTitle, matchesEpisode, type Playlist } from './playlists'
@@ -22,8 +24,9 @@ export function EpisodeNavigation({ playlist, project, section, open }: {
   </nav>
 }
 
-export function PlaylistWorkspace({ playlist, open, onRefreshVideo, onAdd, onDelete, onPlan, busy }: {
+export function PlaylistWorkspace({ playlist, onTheme, open, onRefreshVideo, onAdd, onDelete, onPlan, busy }: {
   playlist: Playlist; open: Open; onAdd: (name: string) => void; onDelete: (episode: Project) => void
+  onTheme: (choice: ThumbnailTheme) => void
   onPlan: () => void; busy: boolean; onRefreshVideo: (id: string) => void
 }) {
   const { root, items } = playlist
@@ -50,6 +53,11 @@ export function PlaylistWorkspace({ playlist, open, onRefreshVideo, onAdd, onDel
       </div>
       {book && <button className="button button-secondary" onClick={onPlan}><BookOpen size={15}/> Chapter plan</button>}
     </div>
+    {(book || root.contentType === 'Livestream') && <details className="playlist-theme">
+      <summary>Thumbnail theme <span>{root.thumbnailTheme ?? 'auto'}</span></summary>
+      <ThemePicker value={root.thumbnailTheme ?? 'auto'} onChange={onTheme} disabled={busy}/>
+      <p className="art-note">Applies to current and future drafts. Finalized thumbnails and individual overrides stay as they are.</p>
+    </details>}
     {!book && <form className="add-episode" onSubmit={add}>
       <input aria-label="Episode title" className="text-input" value={name} maxLength={140} placeholder="Episode title" onChange={e => setName(e.target.value)} />
       <button type="submit" className="button button-primary" disabled={busy || !name.trim()}><Plus size={15}/>Add episode</button>

@@ -1,7 +1,9 @@
 // Episode identity comes from the parent and its ordered links. The editable
 // topic lives in brief.topic. Never parse a formatted YouTube title to render it.
 use crate::{ApiError, AppState, models::Project, repo_error};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,7 +15,51 @@ pub struct Video {
     pub instructions: String,
 }
 
+// Normalize generated copy without modifying private notes or typed descriptions.
+pub fn clean_line(text: &str) -> String {
+    static BEFORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" +([,;:.!?])(\s|$)").unwrap());
+    static COLON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"([\p{L}\d]) +: *(\p{L})").unwrap());
+    let line = text
+        .replace(['\u{200b}', '\u{feff}', '\u{ad}'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = BEFORE.replace_all(&line, "$1$2");
+    COLON.replace_all(&line, "$1: $2").into_owned()
+}
+
+pub fn clean_topic(text: &str) -> String {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^((?:chapters?|part|section|lesson) \d+(?:[–-]\d+)?) *: *").unwrap()
+    });
+    let line = clean_line(text);
+    let Some(first) = PREFIX.captures(&line) else {
+        return line;
+    };
+    let mut rest = &line[first[0].len()..];
+    while let Some(next) = PREFIX.captures(rest) {
+        if !first[1].eq_ignore_ascii_case(&next[1]) {
+            break;
+        }
+        rest = &rest[next[0].len()..];
+    }
+    format!("{}: {rest}", &first[1]).trim_end().to_owned()
+}
+
+pub fn clean_description(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines().map(clean_line) {
+        if !line.is_empty() || lines.last().is_some_and(|prev: &String| !prev.is_empty()) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n").trim_end().to_owned()
+}
+
 pub fn title(playlist: &str, number: usize, topic: &str) -> String {
+    let playlist = clean_line(playlist);
+    let topic = clean_topic(topic);
     format!("{playlist} | {number:02} – {topic}")
 }
 
@@ -75,7 +121,9 @@ pub fn hashtags(video: &Video, topic: &str) -> String {
 }
 
 pub fn description(video: &Video, topic: &str, context: &str) -> String {
-    let playlist = &video.playlist_title;
+    let playlist = clean_line(&video.playlist_title);
+    let topic = clean_topic(topic);
+    let topic = topic.as_str();
     let by = if video.author.is_empty() {
         String::new()
     } else {
@@ -85,9 +133,23 @@ pub fn description(video: &Video, topic: &str, context: &str) -> String {
         format!("I’m starting {playlist}{by}.\n\nI’ll introduce the book and read the preface.")
     } else if topic == "Introduction" {
         format!("I’ll introduce {playlist} and how I plan to work through it.")
+    } else if let Some((label, name)) = topic.split_once(": ")
+        && let Some(number) = label.strip_prefix("Chapter ")
+        && number.parse::<u32>().is_ok()
+    {
+        format!("I’m reading {label} (“{name}”) of {playlist}.")
+    } else if topic.eq_ignore_ascii_case(&playlist) {
+        format!("I’m working through {playlist}.")
     } else {
-        format!("I’m working through {topic} in {playlist}.")
+        format!("I’m working through “{topic}” as part of {playlist}.")
     };
+    // Avoid generated double stops on titles that already end in punctuation.
+    for end in ["..", "!.", "?."] {
+        if body.ends_with(end) {
+            body.pop();
+            break;
+        }
+    }
     if !context.trim().is_empty() {
         body.push_str("\n\n");
         body.push_str(context.trim());
@@ -100,7 +162,7 @@ pub fn description(video: &Video, topic: &str, context: &str) -> String {
             body.push_str(" I’ll work through the exercises.");
         }
     }
-    format!("{body}\n\n{}", hashtags(video, topic))
+    format!("{}\n\n{}", clean_description(&body), hashtags(video, topic))
 }
 
 pub fn render(p: &mut Project) {
@@ -108,7 +170,8 @@ pub fn render(p: &mut Project) {
     if p.approved.is_some() {
         return;
     }
-    let topic = &p.brief.topic;
+    p.name = clean_topic(&p.brief.topic);
+    let topic = &p.name;
     p.content.selected_title = title(&v.playlist_title, v.number, topic);
     p.content.title_ideas = vec![p.content.selected_title.clone()];
     if v.automatic_description {
@@ -120,6 +183,7 @@ pub fn prepare(p: &mut Project, parent: &Project, number: usize) {
     if p.approved.is_some() || p.content_type != "Livestream" {
         return;
     }
+    p.thumbnail_theme = parent.thumbnail_theme;
     let book = parent.book_series.as_ref();
     let old = p.video.is_none();
     // Legacy episodes can have hand-edited copy. Upgrade only the known templates.
@@ -171,18 +235,18 @@ pub fn prepare(p: &mut Project, parent: &Project, number: usize) {
             p.brief.summary.clear();
         }
     }
+    p.brief.topic = clean_topic(&p.brief.topic);
     let mut author = book.map(|b| b.author.clone()).unwrap_or_default();
     if book.is_some_and(|b| b.title == "C Programming: A Modern Approach") && author.is_empty() {
         author = "K. N. King".into()
     }
     p.video = Some(Video {
-        playlist_title: parent.name.clone(),
+        playlist_title: clean_line(&parent.name),
         number,
-        author,
+        author: clean_line(&author),
         automatic_description: automatic,
         instructions: book.map(|b| b.prompt.clone()).unwrap_or_default(),
     });
-    p.name = p.brief.topic.clone();
     render(p);
 }
 
@@ -308,7 +372,41 @@ mod tests {
     }
 
     #[test]
-    fn title_preserves_every_character_and_does_not_cap_numbers() {
+    fn playlist_theme_and_clean_copy_follow_drafts_only() {
+        use crate::models::ThumbnailTheme;
+        let mut parent = Project {
+            name: "  C  Programming \u{a0}: A    Modern Approach  ".into(),
+            thumbnail_theme: ThumbnailTheme::Forest,
+            ..Default::default()
+        };
+        let mut draft = Project {
+            content_type: "Livestream".into(),
+            ..Default::default()
+        };
+        draft.brief.topic = "Chapter 1 : Chapter 1:Intro\u{ad}ducing   C ".into();
+        draft.brief.summary = "Taking  notes .\n\n\nTrying\t the examples.".into();
+        prepare(&mut draft, &parent, 2);
+        assert_eq!(draft.thumbnail_theme, ThumbnailTheme::Forest);
+        assert_eq!(
+            draft.content.selected_title,
+            "C Programming: A Modern Approach | 02 – Chapter 1: Introducing C"
+        );
+        assert!(draft.content.description.starts_with("I’m reading Chapter 1 (“Introducing C”) of C Programming: A Modern Approach.\n\nTaking notes.\n\nTrying the examples.\n\n#CProgramming"));
+        let manual = "My  own formatting.\n\n  Code";
+        draft.video.as_mut().unwrap().automatic_description = false;
+        draft.content.description = manual.into();
+        parent.thumbnail_theme = ThumbnailTheme::Amber;
+        prepare(&mut draft, &parent, 2);
+        assert_eq!(draft.content.description, manual);
+        assert_eq!(draft.thumbnail_theme, ThumbnailTheme::Amber);
+        assert_eq!(
+            clean_line("C++   std::vector  at 10:30"),
+            "C++ std::vector at 10:30"
+        );
+    }
+
+    #[test]
+    fn titles_preserve_words_and_do_not_cap_numbers() {
         assert_eq!(
             title(
                 "C Programming: A Modern Approach",
@@ -323,6 +421,13 @@ mod tests {
         );
         assert_eq!(title("A", 100, "Z"), "A | 100 – Z");
         assert!(title(&"A".repeat(100), 99, "Z").chars().count() > 100);
+    }
+    #[test]
+    fn generated_prose_preserves_technical_strings_and_paragraphs() {
+        assert_eq!(
+            clean_description("  See  https://docs.test/a:b  .\n\n\nstd::vector   at 10:30\n"),
+            "See https://docs.test/a:b.\n\nstd::vector at 10:30"
+        );
     }
     #[test]
     fn copy_uses_context_and_separate_relevant_tags() {

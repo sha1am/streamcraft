@@ -90,9 +90,24 @@ pub struct ApprovedVideo {
     pub approved_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThumbnailTheme {
+    #[default]
+    Auto,
+    Blue,
+    Purple,
+    Teal,
+    Coral,
+    Forest,
+    Amber,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
+    #[serde(default)]
+    pub thumbnail_theme: ThumbnailTheme,
     #[serde(default)]
     pub video: Option<crate::publishing::Video>,
     #[serde(default)]
@@ -122,6 +137,8 @@ pub struct Project {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProjectRequest {
+    #[serde(default)]
+    pub thumbnail_theme: ThumbnailTheme,
     #[serde(default)]
     pub series_parent_id: Option<String>,
     pub name: String,

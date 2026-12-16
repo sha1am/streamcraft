@@ -1,3 +1,4 @@
+import type { ThumbnailTheme } from './composition'
 import type { Project, ProviderSettings, ContentType, ThumbnailConcept } from './types'
 
 const API_BASE = '/api'
@@ -22,11 +23,12 @@ export function bookCoverUrl(id: string, embedded = false) {
 export const api = {
   health: () => request<{ ok: boolean }>('/health'),
   settings: () => request<ProviderSettings>('/settings'),
-  uploadBookSeries: async (file: File, prompt: string, playlistTitle: string) => {
+  uploadBookSeries: async (file: File, prompt: string, playlistTitle: string, thumbnailTheme: ThumbnailTheme) => {
     const form = new FormData()
     form.append('file', file)
     form.append('prompt', prompt)
     form.append('playlistTitle', playlistTitle)
+    form.append('thumbnailTheme', thumbnailTheme)
     const response = await fetch(`${API_BASE}/book-series`, { method: 'POST', body: form })
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string }
@@ -53,8 +55,8 @@ export const api = {
   createSeriesEpisodes: (id: string) =>
     request<{ series: Project; projects: Project[] }>(`/projects/${id}/series/episodes`, { method: 'POST' }),
   listProjects: () => request<Project[]>('/projects'),
-  createProject: (name: string, contentType: ContentType, seriesParentId?: string) =>
-    request<Project>('/projects', { method: 'POST', body: JSON.stringify({ name, contentType, seriesParentId }) }),
+  createProject: (name: string, contentType: ContentType, seriesParentId?: string, thumbnailTheme?: ThumbnailTheme) =>
+    request<Project>('/projects', { method: 'POST', body: JSON.stringify({ name, contentType, seriesParentId, thumbnailTheme }) }),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
   updateProject: (project: Project) =>
     request<Project>(`/projects/${project.id}`, { method: 'PUT', body: JSON.stringify(project) }),

@@ -5,7 +5,8 @@ import { Download, ImagePlus, RotateCcw } from 'lucide-react'
 import { drawCoverCard, naturalFrame, portraitImage, readImage, type Portrait } from './coverCard'
 import { bookCoverUrl } from './api'
 import { heading } from './publishing'
-import { defaults, loadType, themeFor } from './composition'
+import { defaults, loadType, themeFor, themeNames } from './composition'
+import { ThemePicker } from './ThemePicker'
 import { DesignControls } from './DesignControls'
 import { downloadCard } from './titleCard'
 import type { Project } from './types'
@@ -64,7 +65,7 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
   const fallback = bookId && source && !files?.cover && !design.embeddedCover ? bookCoverUrl(bookId, true) : null
   const loading = loaded?.source !== source
   const cover = loaded?.image ?? null
-  const palette = theme < 0 ? themeFor(design.instructions || project.video?.instructions || '') : theme
+  const palette = themeFor(design.instructions || project.video?.instructions || '', project.thumbnailTheme, theme)
   const backdrop = art.backgroundUrl || (palette === 2 ? '/studio-teal.png?v=' + build : null)
   const ready = !loading && (!sourcePhoto || selected !== null) && background?.source === backdrop
   useEffect(() => {
@@ -192,10 +193,9 @@ export function CoverStudio({ project, art, edit = false, index = 0, notes = fal
         </>}
       </>}
       </>}
-      <div className="eyebrow">COLOR</div>
-      <div className="art-actions">
-        {['Auto', 'Gold', 'Peach', 'Teal & lime'].map((name, index) => <button key={name} className="text-button" aria-pressed={theme === index - 1} onClick={() => adjust({ theme: index - 1 })}>{name}</button>)}
-      </div>
+      <ThemePicker value={themeNames[theme] ?? 'auto'} episode
+        onChange={choice => adjust({ theme: themeNames.findIndex(name => name === choice) })}/>
+      {art.backgroundUrl && <p>Your custom background takes priority. Restore built-in artwork to see the theme background.</p>}
       {!cards && <><div className="eyebrow">BOOK COVER / REFERENCE</div>
       {bookId && !files?.cover && <div className="art-actions">
         <button className="text-button" aria-pressed={!design.embeddedCover}

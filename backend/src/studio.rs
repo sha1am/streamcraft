@@ -104,6 +104,7 @@ fn request_provider(
             .map(str::trim)
             .filter(|t| !t.is_empty() && !t.contains('#') && t.chars().count() <= 1200)
             .ok_or_else(error)?;
+        let text = publishing::clean_description(text);
         let description = format!("{text}\n\n{}", publishing::hashtags(v, &p.brief.topic));
         return Ok(Json(serde_json::json!({"description":description})).into_response());
     }

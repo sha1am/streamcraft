@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { useArtwork } from './artwork'
 import { ArtworkStatus, CoverStudio } from './CoverStudio'
-import { publishingWarning } from './publishing'
+import { publishingWarning, copyReview } from './publishing'
 import type { Project } from './types'
 
 // Rust always runs on the server, but the thumbnail renderer lives in the tab.
@@ -22,12 +22,14 @@ function Preview({ project, notes, onReady }: {
   const art = useArtwork(project, true)
   const { selectedTitle, description } = project.content
   const warning = publishingWarning(selectedTitle, description)
+  const review = copyReview(selectedTitle, description)
   return <div className="review-layout">
     <div>
       <div className="field-label">YouTube title</div>
       <div className="copy-value">{selectedTitle}</div>
       <div className="field-label field-spaced">Description</div>
       <div className="copy-value">{description}</div>
+      {review && <p className="art-note" role="status">{review}</p>}
       {warning && <p role="alert" className="art-error">{warning}</p>}
     </div>
     <div>

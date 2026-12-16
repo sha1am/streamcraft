@@ -30,6 +30,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import type { ThumbnailTheme } from './composition'
+import { ThemePicker } from './ThemePicker'
 import { AccountSettings } from './AccountSettings'
 import { RefreshVideo } from './RefreshVideo'
 import { ReviewVideo, ReadyVideo } from './VideoReview'
@@ -206,10 +208,10 @@ function App() {
     setView(nextView)
   }
 
-  async function createProject(name: string, type: ContentType, parentId?: string) {
+  async function createProject(name: string, type: ContentType, parentId?: string, thumbnailTheme?: ThumbnailTheme) {
     setBusy('create')
     try {
-      const project = await api.createProject(name, type, parentId)
+      const project = await api.createProject(name, type, parentId, thumbnailTheme)
       if (parentId) setProjects(sortProjects(await api.listProjects()))
       else setProjects((items) => sortProjects([project, ...items]))
       setShowCreate(false)
@@ -221,11 +223,11 @@ function App() {
     }
   }
 
-  async function uploadBook(file: File, prompt: string, playlistTitle: string) {
+  async function uploadBook(file: File, prompt: string, playlistTitle: string, thumbnailTheme: ThumbnailTheme) {
     setBusy('upload')
     setNotice(null)
     try {
-      const project = await api.uploadBookSeries(file, prompt, playlistTitle)
+      const project = await api.uploadBookSeries(file, prompt, playlistTitle, thumbnailTheme)
       setShowCreate(false)
       try {
         setProjects(sortProjects(await api.listProjects()))
@@ -271,7 +273,13 @@ function App() {
     if (JSON.stringify(nextProject) !== savedFingerprint.current) setSaveStatus('saving')
     else setSaveStatus('saved')
     setActiveProject(nextProject)
-    setProjects((items) => sortProjects(items.map((item) => item.id === nextProject.id ? nextProject : item)))
+    setProjects(items => sortProjects(items.map(item => {
+      if (item.id === nextProject.id) return nextProject
+      if (item.seriesParentId === nextProject.id && !item.approved && item.video) {
+        return { ...item, thumbnailTheme: nextProject.thumbnailTheme }
+      }
+      return item
+    })))
   }
 
   async function runProjectAction(action: 'package' | 'title' | 'description' | 'comment' | 'agenda' | 'tags' | 'concepts', label: string) {
@@ -590,7 +598,7 @@ function App() {
           openProject(draft, 'review')
           setNotice({ message: 'Refreshed this video. Review the draft before finalizing.', kind: 'success' })
         }}/>}
-      {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type) => void createProject(name, type)} onUploadBook={uploadBook} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
+      {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} onCreate={(name, type, theme) => void createProject(name, type, undefined, theme)} onUploadBook={uploadBook} busy={busy === 'create' || busy === 'upload'} uploading={busy === 'upload'} />}
     </div>
   )
 }
@@ -675,9 +683,10 @@ function ProjectList({ featured, projects, onOpen, onRename, onDuplicate, onDele
   </div>
 }
 
-function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }: { onClose: () => void; onCreate: (name: string, type: ContentType) => void; onUploadBook: (file: File, prompt: string, playlistTitle: string) => void; busy: boolean; uploading: boolean }) {
+function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }: { onClose: () => void; onCreate: (name: string, type: ContentType, theme: ThumbnailTheme) => void; onUploadBook: (file: File, prompt: string, playlistTitle: string, thumbnailTheme: ThumbnailTheme) => void; busy: boolean; uploading: boolean }) {
   const [name, setName] = useState('')
   const [type, setType] = useState<ContentType>('Livestream')
+  const [theme, setTheme] = useState<ThumbnailTheme>('auto')
   const [mode, setMode] = useState<'project' | 'book'>('book')
   const [prompt, setPrompt] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -686,7 +695,7 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
     event.preventDefault()
     if (!name.trim()) { setError('Give the playlist a name.'); return }
     if (name.trim().length > 140) { setError('Keep the working title under 140 characters.'); return }
-    onCreate(name.trim(), type)
+    onCreate(name.trim(), type, theme)
   }
   function submitBook(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -695,11 +704,11 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
     if (!file) { setError('Choose a book or notes first.'); return }
     if (file.size > 30 * 1024 * 1024) { setError('Choose a book file that is 30 MB or smaller.'); return }
     if (/\.(txt|md)$/i.test(file.name) && file.size > 200000) { setError('Choose notes up to 200 KB.'); return }
-    onUploadBook(file, prompt, name)
+    onUploadBook(file, prompt, name, theme)
   }
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-title">
+      <div className="modal-card create-playlist" role="dialog" aria-modal="true" aria-labelledby="create-title">
         <div className="modal-top"><span className="modal-icon"><Plus size={19} /></span><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={17} /></button></div>
         <div className="eyebrow">NEW PROJECT</div><h2 id="create-title">Create a playlist</h2>
         <p className="modal-intro">{mode === 'book' ? 'Turn a book or notes into livestreams with titles, descriptions and thumbnails.' : 'Choose a format, then add the episodes in order.'}</p>
@@ -707,6 +716,7 @@ function CreateProjectModal({ onClose, onCreate, onUploadBook, busy, uploading }
           <button className={mode === 'book' ? 'active' : ''} onClick={() => { setMode('book'); setError('') }} type="button">Book or notes</button>
           <button className={mode === 'project' ? 'active' : ''} onClick={() => { setMode('project'); setError('') }} type="button">Custom playlist</button>
         </div>
+        {(mode === 'book' || type === 'Livestream') && <ThemePicker value={theme} onChange={setTheme} disabled={busy}/>}
         {mode === 'project' ? <form onSubmit={submit}>
           <label className="field-label" htmlFor="project-topic">Playlist name <span>Required</span></label>
           <input id="project-topic" className="text-input" autoFocus placeholder="e.g. Learning Rust" maxLength={140} value={name} onChange={(event) => { setName(event.target.value); setError('') }} />
@@ -768,7 +778,7 @@ function ProjectWorkspace({ project, onRefreshVideo, onSaved, playlist, onAddEpi
       </header>
       {parent && playlist && <EpisodeNavigation playlist={playlist} project={project} open={onOpenEpisode} section={section} />}
       {showPlan && Boolean(playlist?.items.length) && <button className="text-button" onClick={() => setPlanning(false)}><ArrowLeft size={15}/> Back to playlist</button>}
-      {isPlaylist && playlist && !showPlan ? <PlaylistWorkspace playlist={playlist} open={onOpenEpisode} onRefreshVideo={onRefreshVideo} busy={Boolean(busy) || saveStatus !== 'saved'} onPlan={() => setPlanning(true)} onAdd={onAddEpisode} onDelete={onDeleteEpisode} /> :
+      {isPlaylist && playlist && !showPlan ? <PlaylistWorkspace playlist={playlist} onTheme={thumbnailTheme => onUpdate({ ...project, thumbnailTheme })} open={onOpenEpisode} onRefreshVideo={onRefreshVideo} busy={Boolean(busy) || saveStatus !== 'saved'} onPlan={() => setPlanning(true)} onAdd={onAddEpisode} onDelete={onDeleteEpisode} /> :
         project.approved ? <ReadyVideo project={project} onSaved={onSaved} onCopy={onCopy} /> :
         project.bookSeries ? <BookSeriesWorkspace key={project.id} project={project} busy={busy} allProjects={allProjects} onUpdate={onUpdate} onCreateEpisodes={onCreateEpisodes} onOpenEpisode={onOpenEpisode} /> : <>
         <nav className="workflow-nav" aria-label="Project workflow">

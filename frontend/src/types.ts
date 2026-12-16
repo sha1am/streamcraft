@@ -1,3 +1,4 @@
+import type { ThumbnailTheme } from './composition'
 export type ContentType = 'Livestream' | 'Video' | 'Other' | 'Book Series'
 
 export interface Brief {
@@ -65,6 +66,7 @@ export interface BookSeries {
 }
 
 export interface Project {
+  thumbnailTheme?: ThumbnailTheme
   video?: { playlistTitle: string; number: number; automaticDescription: boolean; author: string; instructions: string } | null
   id: string
   name: string

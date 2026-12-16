@@ -25,7 +25,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use book_ingest::{ParsedBook, parse_book};
 use models::{
     BookEpisodePlan, BookSeries, Brief, ContentPackage, CreateProjectRequest, Project,
-    ThumbnailVersion,
+    ThumbnailTheme, ThumbnailVersion,
 };
 use providers::{
     AssetStorageProvider, DevelopmentTextProvider, ImageGenerationProvider,
@@ -220,7 +220,7 @@ async fn create_project(
     State(state): State<AppState>,
     Json(input): Json<CreateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
-    let name = input.name.trim();
+    let name = publishing::clean_line(&input.name);
     if name.is_empty() || name.chars().count() > 140 {
         return Err(ApiError {
             error: "Add a project topic between 1 and 140 characters.".into(),
@@ -245,10 +245,11 @@ async fn create_project(
     }
     let timestamp = now();
     let mut project = Project {
+        thumbnail_theme: input.thumbnail_theme,
         video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
-        name: name.into(),
+        name: name.clone(),
         content_type: input.content_type,
         brief: Brief {
             topic: name.into(),
@@ -280,10 +281,20 @@ async fn upload_book_series(
 ) -> Result<Json<Project>, ApiError> {
     let mut prompt = None;
     let mut playlist_title = None;
+    let mut thumbnail_theme = ThumbnailTheme::Auto;
     let mut upload: Option<(String, Vec<u8>)> = None;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| ApiError {
         error: "Could not read the uploaded form. Choose a PDF or EPUB and try again.".into(),
     })? {
+        if field.name() == Some("thumbnailTheme") {
+            let value = field
+                .text()
+                .await
+                .map_err(|_| repo_error("Could not read the thumbnail theme.".into()))?;
+            thumbnail_theme = serde_json::from_value(serde_json::Value::String(value))
+                .map_err(|_| repo_error("Choose a valid thumbnail theme.".into()))?;
+            continue;
+        }
         if field.name() == Some("playlistTitle") {
             let title = field
                 .text()
@@ -295,7 +306,7 @@ async fn upload_book_series(
                 ));
             }
             if !title.trim().is_empty() {
-                playlist_title = Some(title);
+                playlist_title = Some(publishing::clean_line(&title));
             }
             continue;
         }
@@ -390,6 +401,7 @@ async fn upload_book_series(
     }
     let timestamp = now();
     let mut project = Project {
+        thumbnail_theme,
         video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
@@ -445,8 +457,8 @@ fn plan_series(
     display_filename: String,
     source_asset_key: String,
 ) -> BookSeries {
-    parsed.title = limit_chars(&parsed.title, 120);
-    parsed.author = limit_chars(&parsed.author, 120);
+    parsed.title = limit_chars(&publishing::clean_line(&parsed.title), 120);
+    parsed.author = limit_chars(&publishing::clean_line(&parsed.author), 120);
     let mut episodes = vec![BookEpisodePlan {
         id: Uuid::new_v4().to_string(),
         number: 0,
@@ -461,7 +473,7 @@ fn plan_series(
         id: Uuid::new_v4().to_string(),
         number: chapter.number,
         title: limit_chars(
-            &format!("Chapter {}: {}", chapter.number, chapter.title),
+            &publishing::clean_topic(&format!("Chapter {}: {}", chapter.number, chapter.title)),
             140,
         ),
         kind: "chapter".into(),
@@ -561,6 +573,7 @@ fn series_episode_project(
     let reading = Reading::new(series, episode);
     let topic = episode.title.clone();
     let mut project = Project {
+        thumbnail_theme: parent.thumbnail_theme,
         video: None,
         approved: None,
         id: Uuid::new_v4().to_string(),
@@ -686,7 +699,8 @@ async fn update_project(
             error: "Project IDs do not match.".into(),
         });
     }
-    if project.name.trim().is_empty() || project.name.chars().count() > 140 {
+    project.name = publishing::clean_line(&project.name);
+    if project.name.is_empty() || project.name.chars().count() > 140 {
         return Err(ApiError {
             error: "Project names must be between 1 and 140 characters.".into(),
         });
@@ -699,6 +713,9 @@ async fn update_project(
     approval::editable(&saved)?;
     project.approved = None;
     project.video = saved.video;
+    if saved.series_parent_id.is_some() {
+        project.thumbnail_theme = saved.thumbnail_theme;
+    }
     if let Some(v) = &mut project.video {
         if project.brief.topic.trim().is_empty() || project.brief.topic.chars().count() > 140 {
             return Err(repo_error(
